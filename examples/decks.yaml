@@ -1,0 +1,67 @@
+# Example decks. Every key is optional.
+#   favorites, second_choices : cards you like (favorites are preferred over second choices)
+#   required                  : this card must be the one used for the deck
+#   no_joker                  : the deck has no joker
+#   color                     : dominant tone(s), free text, used to balance tones in the frame
+# Cards are written like A♠ 10♥ K♦ 7♣ or AS 10H KD 7C. JOKER and BACK are valid too.
+# Groups: ANY (all 52 cards), FACES (J, Q, K) and ACES.
+
+Japan:
+  color: red
+  favorites: [A♠, K♥, 7♦, JOKER]
+  second_choices: [Q♣, 3♠, 10♥, BACK]
+  required: A♠
+Norway:
+  color: [blue, red]
+  favorites: [A♥, JOKER, FACES]
+  second_choices: [10♦]
+Portugal:
+  color: [green, red]
+  favorites: [Q♥, 5♣, A♦]
+  second_choices: [2♠, 9♦, JOKER]
+Italy:
+  color: green
+  favorites: [K♥, JOKER, 4♣]
+  second_choices: [A♣, 6♦]
+Greece:
+  color: blue
+  no_joker: true
+  favorites: [BACK, 8♠]
+  second_choices: [ACES]
+Switzerland:
+  color: red
+  favorites: [ANY]
+Austria:
+  color: gold
+  favorites: [FACES]
+  second_choices: [ACES]
+Czechia:
+  color: [blue, red]
+  second_choices: [ANY]
+Hungary:
+  color: green
+  favorites: [K♠, 7♥, BACK]
+  second_choices: [FACES]
+England:
+  color: dark
+  favorites: [Q♠, 3♦, JOKER]
+  second_choices: [A♠, 9♣]
+Wales:
+  color: [red, green]
+  favorites: [A♣, 10♠]
+  second_choices: [BACK, 4♥]
+Poland:
+  color: [red, light]
+  favorites: [J♦, 5♠, BACK]
+  second_choices: [K♣]
+Morocco:
+  color: [green, red]
+  favorites: [ANY]
+France:
+  color: blue
+  favorites: [Q♦, 2♣]
+  second_choices: [K♦, 8♥]
+Germany:
+  color: [dark, gold]
+  favorites: [6♣, 9♠, JOKER]
+  second_choices: [7♦]
