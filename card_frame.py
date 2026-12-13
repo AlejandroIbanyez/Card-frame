@@ -1,0 +1,875 @@
+#!/usr/bin/env python3
+"""Choose which card of each country's deck goes in each slot of a 13x5 display frame.
+
+    python card_frame.py decks.yaml                      # one card per deck, extra slots stay empty
+    python card_frame.py decks.yaml --fill -n 5          # fill every slot, 5 alternative layouts
+    python card_frame.py decks.yaml --current frame.md   # keep what is already hung where possible
+
+The frame has four rows of 13 slots (one suit per row, ace to king) and a fifth row
+with jokers in the middle and card backs on the sides. See README.md for the details.
+"""
+import argparse
+import concurrent.futures
+import html
+import math
+import os
+import random
+import re
+import sys
+import time
+
+import numpy as np
+import yaml
+from scipy.optimize import linear_sum_assignment
+
+RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+SUITS = ["♥", "♣", "♦", "♠"]  # suit of each frame row, top to bottom; edit to match your frame
+SUIT_LETTERS = {"S": "♠", "H": "♥", "D": "♦", "C": "♣"}
+JOKER, BACK = "JOKER", "BACK"
+COLS, ROWS = 13, 5
+
+# Scores. A card's value for a deck is the highest one that applies.
+P_REQUIRED = 1000
+P_FAVORITE = 10
+P_SECOND = 3
+P_NEUTRAL = 0
+P_IMPOSSIBLE = -10**6  # the deck does not have this card
+P_FIRST = 10**5        # fill mode: makes sure every deck appears at least once
+P_EXTRA = 500          # fill mode: penalty for a second joker or back of the same deck
+P_PINNED = 10**4       # bonus for keeping a slot pinned with "!" in the current frame
+
+GROUPS = {
+    "ANY": [r + s for r in RANKS for s in SUITS],
+    "FACES": [r + s for r in ("J", "Q", "K") for s in SUITS],
+    "ACES": ["A" + s for s in SUITS],
+}
+
+TAG_COLORS = {
+    "red": "#d9423a", "blue": "#2f6fd6", "green": "#2e9e4f", "yellow": "#e8c21a",
+    "orange": "#f08a1c", "purple": "#8a4fc7", "violet": "#8a4fc7", "pink": "#ec7fb2",
+    "black": "#222222", "dark": "#333333", "white": "#ffffff", "light": "#eeeeee",
+    "gray": "#888888", "grey": "#888888", "brown": "#8b5a2b", "gold": "#c9a227",
+    "teal": "#1fb5ad", "beige": "#d8c3a0", "cream": "#f1e6c8",
+}
+
+DECK_KEYS = {"favorites", "second_choices", "required", "no_joker", "color"}
+EMPTY_CELLS = {"", "-", "~", "·", ".", "null"}
+
+
+# --------------------------------------------------------------------------- cards and decks
+
+def parse_card(raw):
+    """Normalize 'ah', '10H', 'K♠', 'joker'... to 'A♥', '10♥', 'K♠', 'JOKER'."""
+    s = str(raw).strip().upper().replace(" ", "")
+    if s in (JOKER, BACK):
+        return s
+    rank, suit = s[:-1], s[-1]
+    suit = SUIT_LETTERS.get(suit, suit)
+    rank = "A" if rank == "1" else rank
+    if rank not in RANKS or suit not in SUITS:
+        raise ValueError(f"Unrecognized card: {raw!r}")
+    return rank + suit
+
+
+def expand_cards(items):
+    """Turn a list from the YAML into a set of cards, expanding ANY / FACES / ACES."""
+    out = set()
+    for x in items or []:
+        key = str(x).strip().upper()
+        out.update(GROUPS[key] if key in GROUPS else [parse_card(x)])
+    return out
+
+
+def parse_tags(value):
+    if value is None:
+        return []
+    items = value if isinstance(value, (list, tuple)) else [value]
+    return [str(t).strip().lower() for t in items if str(t).strip()]
+
+
+def build_slots(k):
+    """All slots as (row, col, card type), with k jokers centered in the last row."""
+    slots = [(r, c, rank + suit)
+             for r, suit in enumerate(SUITS) for c, rank in enumerate(RANKS)]
+    side = (COLS - k) // 2
+    slots += [(ROWS - 1, c, JOKER if side <= c < side + k else BACK) for c in range(COLS)]
+    return slots
+
+
+def load_decks(path):
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    decks = {}
+    for name, d in data.items():
+        d = d or {}
+        unknown = set(d) - DECK_KEYS
+        if unknown:
+            print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(unknown))}")
+        deck = {
+            "favorites": expand_cards(d.get("favorites")),
+            "second": expand_cards(d.get("second_choices")),
+            "required": parse_card(d["required"]) if d.get("required") else None,
+            "no_joker": bool(d.get("no_joker", False)),
+            "tags": parse_tags(d.get("color")),
+        }
+        wanted = deck["favorites"] | deck["second"] | {deck["required"]}
+        if deck["no_joker"] and JOKER in wanted:
+            print(f"WARNING: {name} is marked no_joker but lists the joker.")
+        decks[str(name)] = deck
+    return decks
+
+
+def card_score(deck, card):
+    if card == JOKER and deck["no_joker"]:
+        return P_IMPOSSIBLE
+    if card == deck["required"]:
+        return P_REQUIRED
+    if card in deck["favorites"]:
+        return P_FAVORITE
+    if card in deck["second"]:
+        return P_SECOND
+    return P_NEUTRAL
+
+
+def category(deck, card):
+    if card == deck["required"]:
+        return "required"
+    if card in deck["favorites"]:
+        return "favorite"
+    if card in deck["second"]:
+        return "second"
+    return "neutral"
+
+
+def build_repulsion(decks, spread, color_weight):
+    """Penalty matrix for decks that end up close together in the frame.
+
+    K[a][a] penalizes two cards of the same deck; K[a][b] penalizes decks that share
+    colors (Jaccard similarity of their tags). The last row/column stands for an empty
+    slot and stays at zero.
+    """
+    tags = [set(d["tags"]) for d in decks.values()]
+    n = len(tags)
+    K = np.zeros((n + 1, n + 1))
+    for a in range(n):
+        K[a, a] = spread + (color_weight if tags[a] else 0.0)
+        for b in range(a + 1, n):
+            if tags[a] and tags[b]:
+                K[a, b] = K[b, a] = color_weight * len(tags[a] & tags[b]) / len(tags[a] | tags[b])
+    return K
+
+
+# --------------------------------------------------------------------------- metrics
+
+def _neighbor_pairs(result):
+    """Pairs of occupied slots that touch, diagonals included."""
+    for (r, c), a in result.items():
+        for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            b = result.get((r + dr, c + dc))
+            if b is not None:
+                yield a, b
+
+
+def same_deck_neighbors(result):
+    return sum(1 for a, b in _neighbor_pairs(result) if a == b)
+
+
+def same_color_neighbors(result, decks):
+    return sum(1 for a, b in _neighbor_pairs(result)
+               if a != b and set(decks[a]["tags"]) & set(decks[b]["tags"]))
+
+
+def mark_duplicates(result, slots, decks):
+    """The card a deck likes best is its main one; its other cards are duplicates."""
+    card_at = {(r, c): t for r, c, t in slots}
+    positions = {}
+    for pos, name in result.items():
+        positions.setdefault(name, []).append(pos)
+    dups = set()
+    for name, plist in positions.items():
+        def key(p):
+            return (card_score(decks[name], card_at[p]), card_at[p] not in (JOKER, BACK))
+        main = max(plist, key=key)
+        dups.update(p for p in plist if p != main)
+    return dups
+
+
+def summary(result, decks, slots, spread, has_color, fill, current=None):
+    card_at = {(r, c): t for r, c, t in slots}
+    prefs = sum(card_score(decks[name], card_at[pos]) for pos, name in result.items())
+    parts = [f"preferences {prefs:.0f}"]
+    if has_color or fill:
+        parts.append(f"spread {spread:.1f}")
+    if fill:
+        parts.append(f"same-deck neighbors {same_deck_neighbors(result)}")
+    if has_color:
+        parts.append(f"same-color neighbors {same_color_neighbors(result, decks)}")
+    if current:
+        remove, hang = count_changes(result, current)
+        parts.append(f"remove {remove}, hang {hang}")
+    return " [" + ", ".join(parts) + "]"
+
+
+# --------------------------------------------------------------------------- current frame
+
+def _row_of(label):
+    """Frame row for a table label: a suit ('♥', 'H') or 'Row 5'."""
+    t = label.strip().upper()
+    t = SUIT_LETTERS.get(t, t)
+    if t in SUITS:
+        return SUITS.index(t)
+    return ROWS - 1 if re.fullmatch(r"ROW\s*5", t) else None
+
+
+def _col_of(label):
+    """Frame column for a rank label (A, 2..10, J, Q, K)."""
+    t = label.strip().upper()
+    t = "A" if t == "1" else t
+    return RANKS.index(t) if t in RANKS else None
+
+
+def _read_table(text, path):
+    """Parse the Markdown-style table into cells[ROWS][COLS].
+
+    Columns and rows are identified by their labels, not by position, so they can be
+    reordered freely. Both orientations are accepted (one row per rank, or one per suit).
+    """
+    table = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [x.strip() for x in line.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{3,}:?", x) for x in cells):  # separator line
+            continue
+        table.append(cells)
+    if len(table) < 2:
+        sys.exit(f"{path}: no frame table found.")
+    header, rows = table[0], table[1:]
+    cells = [[None] * COLS for _ in range(ROWS)]
+    expected = f"{' '.join(SUITS)} and 'Row 5'"
+
+    if any(_row_of(h) is not None for h in header[1:]):  # vertical: columns are suits
+        col_row = {j: _row_of(h) for j, h in enumerate(header[1:], 1) if _row_of(h) is not None}
+        if sorted(col_row.values()) != list(range(ROWS)):
+            sys.exit(f"{path}: the header must have {expected}, once each.")
+        seen = set()
+        for row in rows:
+            c = _col_of(row[0])
+            if c is None:  # e.g. the '(type)' line
+                continue
+            if c in seen:
+                sys.exit(f"{path}: rank '{row[0]}' appears twice.")
+            seen.add(c)
+            for j, r in col_row.items():
+                if j < len(row):
+                    cells[r][c] = row[j]
+        if len(seen) != COLS:
+            missing = [RANKS[c] for c in range(COLS) if c not in seen]
+            sys.exit(f"{path}: missing table rows: {', '.join(missing)}.")
+        return cells
+
+    if any(_col_of(h) is not None for h in header[1:]):  # horizontal: columns are ranks
+        col_of = {j: _col_of(h) for j, h in enumerate(header[1:], 1) if _col_of(h) is not None}
+        if sorted(col_of.values()) != list(range(COLS)):
+            sys.exit(f"{path}: the header must have the ranks A, 2..10, J, Q, K, once each.")
+        seen = set()
+        for row in rows:
+            r = _row_of(row[0])
+            if r is None:
+                continue
+            if r in seen:
+                sys.exit(f"{path}: row '{row[0]}' appears twice.")
+            seen.add(r)
+            for j, c in col_of.items():
+                if j < len(row):
+                    cells[r][c] = row[j]
+        if len(seen) != ROWS:
+            sys.exit(f"{path}: missing table rows; expected {expected}.")
+        return cells
+
+    sys.exit(f"{path}: unrecognized header (expected the suits {' '.join(SUITS)} or the ranks A..K).")
+
+
+def load_current(path, decks):
+    """Read the frame as it is hung now.
+
+    Returns ({(row, col): (deck, pinned)}, number of jokers or None).
+    """
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    cells = _read_table(text, path)
+    m = re.search(r"^\s*jokers\s*:\s*(\d+)", text, re.M)
+    k = int(m.group(1)) if m else None
+    if k is not None and (k % 2 == 0 or not 1 <= k <= COLS):
+        sys.exit(f"{path}: 'jokers' must be an odd number between 1 and {COLS}.")
+
+    by_lower = {name.lower(): name for name in decks}
+    current, unknown = {}, set()
+    for r, row in enumerate(cells):
+        for c, cell in enumerate(row):
+            text_cell = "" if cell is None else str(cell).strip()
+            if text_cell in EMPTY_CELLS:
+                continue
+            pinned = text_cell.endswith("!")
+            if pinned:
+                text_cell = text_cell[:-1].strip()
+            name = by_lower.get(text_cell.lower())
+            if name is None:
+                unknown.add(text_cell)
+            else:
+                current[(r, c)] = (name, pinned)
+    if unknown:
+        print("WARNING: the current frame has names that are not in the decks file "
+              f"(treated as empty slots): {', '.join(sorted(unknown))}")
+    return current, k
+
+
+def save_frame(path, k, result, orientation="vertical"):
+    """Write the frame as an aligned, labeled table that --current can read back."""
+    side = (COLS - k) // 2
+    types = [JOKER if side <= c < side + k else BACK for c in range(COLS)]
+
+    def cell(r, c):
+        return result.get((r, c)) or "·"
+
+    if orientation == "horizontal":
+        header = ["Suit"] + RANKS
+        rows = [[SUITS[r]] + [cell(r, c) for c in range(COLS)] for r in range(len(SUITS))]
+        rows.append(["Row 5"] + [cell(ROWS - 1, c) for c in range(COLS)])
+        rows.append(["(type)"] + types)
+    else:
+        header = ["Card"] + SUITS + ["Row 5", "(type)"]
+        rows = [[RANKS[c]] + [cell(r, c) for r in range(len(SUITS))] + [cell(ROWS - 1, c), types[c]]
+                for c in range(COLS)]
+    widths = [max(len(x) for x in col) for col in zip(header, *rows)]
+
+    def line(cells):
+        return "| " + " | ".join(x.ljust(w) for x, w in zip(cells, widths)) + " |"
+
+    separator = "|" + "|".join("-" * (w + 2) for w in widths) + "|"
+    lines = ["Frame saved by card_frame.py",
+             "Use it with:  python card_frame.py decks.yaml --current <this file>",
+             "If what is hung differs, edit the names: · = empty slot; "
+             "a trailing ! (Japan!) pins that slot.",
+             "", f"jokers: {k}", "",
+             line(header), separator] + [line(r) for r in rows]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"Frame saved to {path}")
+
+
+def keep_bonus(decks, slots, current, move_cost):
+    """B[deck, slot]: bonus for leaving a card where it is already hung."""
+    index = {name: i for i, name in enumerate(decks)}
+    B = np.zeros((len(decks), len(slots)))
+    for x, (r, c, _) in enumerate(slots):
+        if current and (r, c) in current:
+            name, pinned = current[(r, c)]
+            B[index[name], x] = P_PINNED if pinned else move_cost
+    return B
+
+
+def count_changes(result, current):
+    """(cards to take down, cards to hang) compared with the current frame."""
+    remove = sum(1 for pos, (name, _) in current.items() if result.get(pos) != name)
+    hang = sum(1 for pos, name in result.items()
+               if pos not in current or current[pos][0] != name)
+    return remove, hang
+
+
+def print_changes(slots, result, current):
+    changes = [(r, c, t, current.get((r, c), (None,))[0], result.get((r, c)))
+               for r, c, t in slots if current.get((r, c), (None,))[0] != result.get((r, c))]
+    print(f"\nChanges from the current frame ({len(changes)} slots):")
+    if not changes:
+        print("  none: the current frame is already optimal for these lists.")
+    for r, c, card, before, after in changes:
+        print(f"  row {r + 1}, col {c + 1} ({card}): {before or '(empty)'} -> {after or '(empty)'}")
+
+
+# --------------------------------------------------------------------------- position optimizer
+
+def optimize_positions(owner, P, slots, K, iterations, seed, verbose):
+    """Simulated annealing over swaps of two slots' occupants.
+
+    Pulls apart cards of the same deck (and decks of similar color) without giving up
+    preferences. owner[x] is the deck at slot x; index n means "empty". Returns
+    (owner, preference change, spread cost).
+
+    E[d, w] is what deck d would "feel" in slot w from everything currently hung, so a
+    swap is scored in O(1) and E is only updated when a swap is accepted.
+    """
+    S = len(slots)
+    n1 = P.shape[0]
+    n = n1 - 1
+    pos = np.array([(r, c) for r, c, _ in slots], dtype=float)
+    d2 = ((pos[:, None, :] - pos[None, :, :]) ** 2).sum(-1)
+    np.fill_diagonal(d2, 1.0)
+    D0 = 1.0 / d2
+    np.fill_diagonal(D0, 0.0)
+
+    is_joker = [int(t == JOKER) for _, _, t in slots]
+    is_back = [int(t == BACK) for _, _, t in slots]
+    owner = list(owner)
+    E = K[:, owner] @ D0
+    pref0 = float(sum(P[owner[x], x] for x in range(S)))
+    pref = pref0
+    cost = 0.5 * float(sum(E[owner[x], x] for x in range(S)))
+
+    # Never add jokers/backs to a deck beyond what it already has (at least one).
+    jokers, backs = [0] * n1, [0] * n1
+    for x, d in enumerate(owner):
+        jokers[d] += is_joker[x]
+        backs[d] += is_back[x]
+    joker_cap = [max(1, v) for v in jokers]
+    back_cap = [max(1, v) for v in backs]
+    joker_cap[n] = back_cap[n] = 10**9
+
+    best = (pref - cost, list(owner), pref, cost)
+    if K.max() <= 0 or iterations <= 0:
+        return owner, 0.0, cost
+
+    rng = random.Random(seed)
+    t_start, t_end = max(float(K.max()), 1.0), 0.05
+    alpha = (t_end / t_start) ** (1.0 / iterations)
+    temp = t_start
+    quarter = iterations // 4
+    for it in range(1, iterations + 1):
+        temp *= alpha
+        if verbose and quarter and it % quarter == 0:
+            print(f"{100 * it // iterations}%", end=" ", flush=True)
+        x, y = rng.randrange(S), rng.randrange(S)
+        A, B = owner[x], owner[y]
+        if A == B:
+            continue
+        pref_Ay, pref_Bx = P[A, y], P[B, x]
+        if pref_Ay <= P_IMPOSSIBLE / 2 or pref_Bx <= P_IMPOSSIBLE / 2:
+            continue
+        dj = is_joker[y] - is_joker[x]
+        db = is_back[y] - is_back[x]
+        if dj and (jokers[A] + dj > joker_cap[A] or jokers[B] - dj > joker_cap[B]):
+            continue
+        if db and (backs[A] + db > back_cap[A] or backs[B] - db > back_cap[B]):
+            continue
+        d_pref = pref_Ay + pref_Bx - P[A, x] - P[B, y]
+        dxy = D0[x, y]
+        kab = K[A, B] * dxy
+        d_cost = (E[A, y] - K[A, A] * dxy) + (E[B, x] - K[B, B] * dxy) \
+            - (E[A, x] - kab) - (E[B, y] - kab)
+        delta = d_pref - d_cost
+        if delta < 0 and (delta < -30 * temp or rng.random() >= math.exp(delta / temp)):
+            continue
+        owner[x], owner[y] = B, A
+        E += np.outer(K[:, B] - K[:, A], D0[x] - D0[y])
+        jokers[A] += dj
+        jokers[B] -= dj
+        backs[A] += db
+        backs[B] -= db
+        pref += d_pref
+        cost += d_cost
+        if pref - cost > best[0] + 1e-9:
+            best = (pref - cost, list(owner), pref, cost)
+    return best[1], best[2] - pref0, best[3]
+
+
+# --------------------------------------------------------------------------- solvers
+# Both return (objective, slots, result, duplicates, info) or None if no layout fits.
+#   result:     {(row, col): deck name}
+#   duplicates: set of (row, col) holding a deck's extra cards
+
+def solve_unique(decks, k, K, iterations, seed, verbose=True, current=None, move_cost=0.0, **_):
+    """One card per deck: an exact assignment problem (Hungarian algorithm)."""
+    names = list(decks)
+    n = len(names)
+    slots = build_slots(k)
+    S = len(slots)
+    base = np.array([[card_score(decks[nm], t) for _, _, t in slots] for nm in names], dtype=float)
+    base = np.where(base > P_IMPOSSIBLE / 2, base + keep_bonus(decks, slots, current, move_cost), base)
+    # Tiny noise only breaks ties, so each seed yields a different but equally good layout.
+    noisy = base + np.random.default_rng(seed).uniform(0, 0.01, base.shape)
+    rows, cols = linear_sum_assignment(noisy, maximize=True)
+    if (base[rows, cols] <= P_IMPOSSIBLE / 2).any():
+        return None
+    total = base[rows, cols].sum()
+    owner = [n] * S
+    for i, j in zip(rows, cols):
+        owner[j] = i
+
+    spread, has_color = 0.0, any(d["tags"] for d in decks.values())
+    if has_color:
+        P = np.vstack([base, np.zeros((1, S))])
+        owner, d_pref, spread = optimize_positions(owner, P, slots, K, iterations, seed, verbose)
+        total += d_pref - spread
+    result = {(slots[x][0], slots[x][1]): names[owner[x]] for x in range(S) if owner[x] < n}
+    info = (summary(result, decks, slots, spread, has_color, False, current)
+            if has_color or current else "")
+    return total, slots, result, set(), info
+
+
+def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=True,
+               current=None, move_cost=0.0, **_):
+    """Fill every slot.
+
+    Each deck becomes a set of interchangeable "copies": normal-card copies (the first
+    is mandatory, each further one costs more, which spreads duplicates evenly), plus one
+    joker and one back. A second joker/back exists only as a last resort (P_EXTRA).
+    """
+    names = list(decks)
+    n = len(names)
+    slots = build_slots(k)
+    S = len(slots)
+    copies = []
+    for i in range(n):
+        copies += [(i, "N", j) for j in range(max_copies)]
+        copies += [(i, "J", 0), (i, "J", 1), (i, "B", 0), (i, "B", 1)]
+    B = keep_bonus(decks, slots, current, move_cost)
+    value = np.full((S, len(copies)), float(P_IMPOSSIBLE))
+    for si, (_, _, card) in enumerate(slots):
+        is_joker, is_back = card == JOKER, card == BACK
+        for ci, (i, kind, j) in enumerate(copies):
+            deck = decks[names[i]]
+            score = card_score(deck, card)
+            if score <= P_IMPOSSIBLE / 2:
+                continue
+            if kind == "N":
+                if is_joker or is_back:
+                    continue
+                if j > 0 and score == P_REQUIRED:
+                    score = P_FAVORITE
+                value[si, ci] = score - dup_penalty * j + (P_FIRST if j == 0 else 0) + B[i, si]
+            elif (kind == "J" and is_joker) or (kind == "B" and is_back):
+                if j > 0:
+                    score = P_FAVORITE if score == P_REQUIRED else score
+                    score -= P_EXTRA
+                value[si, ci] = score + B[i, si]
+    noisy = value + np.random.default_rng(seed).uniform(0, 0.01, value.shape)
+    rows, cs = linear_sum_assignment(noisy, maximize=True)
+    if (value[rows, cs] <= P_IMPOSSIBLE / 2).any():
+        return None
+    if len({copies[c][0] for c in cs if copies[c][1] == "N" and copies[c][2] == 0}) < n:
+        return None
+    total = value[rows, cs].sum() - P_FIRST * n
+
+    owner = [n] * S
+    for slot_i, copy_i in zip(rows, cs):
+        owner[slot_i] = copies[copy_i][0]
+    prefs = np.array([[card_score(decks[nm], t) for _, _, t in slots] for nm in names], dtype=float)
+    prefs = np.where(prefs > P_IMPOSSIBLE / 2, prefs + B, prefs)
+    P = np.vstack([prefs, np.zeros((1, S))])
+    owner, d_pref, spread = optimize_positions(owner, P, slots, K, iterations, seed, verbose)
+    result = {(slots[x][0], slots[x][1]): names[owner[x]] for x in range(S)}
+    dups = mark_duplicates(result, slots, decks)
+    has_color = any(d["tags"] for d in decks.values())
+    info = summary(result, decks, slots, spread, has_color, True, current)
+    return total + d_pref - spread, slots, result, dups, info
+
+
+def search_layouts(decks, solver, min_jokers, max_jokers, verbose=True, **kw):
+    """Try every odd joker count and return (objective, k, slots, result, dups, info) of the best."""
+    best = None
+    ks = [k for k in range(min_jokers, max_jokers + 1) if k % 2 == 1]
+    t0 = time.time()
+    for i, k in enumerate(ks, 1):
+        t1 = time.time()
+        if verbose:
+            print(f"[{i}/{len(ks)}] Trying {k} jokers and {(COLS - k) // 2} backs on each side...",
+                  end=" ", flush=True)
+        out = solver(decks, k, verbose=verbose, **kw)
+        if out is None:
+            if verbose:
+                print("impossible (a deck does not fit).")
+            continue
+        total, slots, result, dups, info = out
+        key = (total, -abs(k - 5))  # ties: prefer jokers close to 5
+        is_best = best is None or key > best[0]
+        if is_best:
+            best = (key, total, k, slots, result, dups, info)
+        if verbose:
+            print(f"score {total:.0f}{info} ({time.time() - t1:.1f}s)"
+                  f"{'  <- best so far' if is_best else ''}")
+    if best is None:
+        sys.exit("No layout fits all the decks with these parameters.")
+    if verbose:
+        print(f"Done in {time.time() - t0:.1f}s. Best option: {best[2]} jokers.")
+    return best[1:]
+
+
+def _run_job(args):
+    decks, fill, min_jokers, max_jokers, kw = args
+    solver = solve_fill if fill else solve_unique
+    return search_layouts(decks, solver, min_jokers, max_jokers, verbose=False, **kw)
+
+
+def generate_proposals(decks, fill, min_jokers, max_jokers, kw, count, seed, verbose=True):
+    """Generate up to `count` distinct layouts, one per seed, in parallel."""
+    if count == 1:
+        solver = solve_fill if fill else solve_unique
+        return [search_layouts(decks, solver, min_jokers, max_jokers, verbose=verbose,
+                               **dict(kw, seed=seed))]
+    proposals, seen = [], set()
+    next_seed = seed
+    for _ in range(3):  # a few rounds to replace duplicates
+        missing = count - len(proposals)
+        if missing <= 0:
+            break
+        seeds = list(range(next_seed, next_seed + missing))
+        next_seed += missing
+        jobs = [(decks, fill, min_jokers, max_jokers, dict(kw, seed=s)) for s in seeds]
+        t0 = time.time()
+        results = []
+        try:
+            with concurrent.futures.ProcessPoolExecutor() as pool:
+                futures = {pool.submit(_run_job, job): s for job, s in zip(jobs, seeds)}
+                for fut in concurrent.futures.as_completed(futures):
+                    results.append(fut.result())
+                    if verbose:
+                        print(f"  proposal with seed {futures[fut]} ready "
+                              f"({len(results)}/{missing}, {time.time() - t0:.1f}s)", flush=True)
+        except (OSError, concurrent.futures.process.BrokenProcessPool):
+            results = []
+            for job, s in zip(jobs, seeds):
+                results.append(_run_job(job))
+                if verbose:
+                    print(f"  proposal with seed {s} ready ({time.time() - t0:.1f}s)", flush=True)
+        for res in results:
+            key = frozenset(res[3].items())
+            if key not in seen:
+                seen.add(key)
+                proposals.append(res)
+    if len(proposals) < count and verbose:
+        print(f"Note: only {len(proposals)} distinct proposals found "
+              "(your preferences leave little room for variation).")
+    return proposals
+
+
+# --------------------------------------------------------------------------- output
+
+CATEGORY_COLORS = {
+    "required": "#f4c542",
+    "favorite": "#7ccf8c",
+    "second": "#9cc4ee",
+    "neutral": "#e0e0e0",
+}
+
+
+def print_report(k, slots, result, dups, decks, current=None):
+    card_at = {(r, c): t for r, c, t in slots}
+    print(f"\nJokers in row 5: {k} ({(COLS - k) // 2} backs on each side)\n")
+    width = 11
+    for r in range(ROWS):
+        line = []
+        for c in range(COLS):
+            name = result.get((r, c))
+            if name and (r, c) in dups:
+                text = name[:width - 2] + "*"
+            else:
+                text = name[:width - 1] if name else "·"
+            line.append(text.ljust(width))
+        print(" ".join(line))
+    if dups:
+        print("\n(* = duplicate card)")
+    print()
+
+    positions = {name: [] for name in decks}
+    for pos, name in result.items():
+        positions[name].append(pos)
+    print(f"{'Deck':<20}Cards")
+    for name in sorted(decks):
+        plist = sorted(positions[name], key=lambda p: (p in dups, p))
+        parts = [f"{card_at[p]} ({'dup, ' if p in dups else ''}{category(decks[name], card_at[p])})"
+                 for p in plist]
+        required = decks[name]["required"]
+        warning = ""
+        if required and required not in [card_at[p] for p in plist]:
+            warning = f"   !! REQUIRED CARD NOT GIVEN ({required}) !!"
+        print(f"{name:<20}{', '.join(parts)}{warning}")
+    print(f"\nEmpty slots: {len(slots) - len(result)}")
+    if current:
+        print_changes(slots, result, current)
+
+
+def tag_css(tag):
+    if tag in TAG_COLORS:
+        return TAG_COLORS[tag]
+    hue = sum(ord(ch) * 31 ** i for i, ch in enumerate(tag)) % 360  # stable, unlike hash()
+    return f"hsl({hue},60%,50%)"
+
+
+def grid_html(slots, result, dups, decks, current=None):
+    card_at = {(r, c): t for r, c, t in slots}
+    cells = []
+    for r in range(ROWS):
+        for c in range(COLS):
+            card = card_at[(r, c)]
+            name = result.get((r, c))
+            before = current.get((r, c), (None,))[0] if current else None
+            changed = current is not None and before != name
+            stripe = ""
+            if name:
+                color = CATEGORY_COLORS[category(decks[name], card)]
+                is_dup = (r, c) in dups
+                body = f"<b>{html.escape(name)}</b>" + (" <i>(dup)</i>" if is_dup else "")
+                if changed:
+                    body += f'<small class="was">was: {html.escape(before or "empty")}</small>'
+                border = "1px dashed #555" if is_dup else "1px solid #888"
+                opacity = "0.8" if is_dup else "1"
+                tags = decks[name]["tags"]
+                if tags:
+                    stripe = f"border-left:7px solid {tag_css(tags[0])};"
+            else:
+                color, body, border, opacity = "#fff", "&nbsp;", "2px dashed #bbb", "1"
+                if changed:
+                    body = f'<small class="was">remove: {html.escape(before)}</small>'
+            outline = "outline:3px solid #e8590c;outline-offset:-1px;" if changed else ""
+            cells.append(
+                f'<div class="c" style="background:{color};border:{border};{stripe}{outline}'
+                f'opacity:{opacity}"><small>{html.escape(card)}</small>{body}</div>')
+    return f'<div class="g">{"".join(cells)}</div>'
+
+
+def write_html(path, proposals, decks, current=None):
+    legend = "".join(f'<span style="background:{v};padding:2px 8px;margin-right:6px">{k}</span>'
+                     for k, v in CATEGORY_COLORS.items())
+    if any(p[4] for p in proposals):
+        legend += ('<span style="border:1px dashed #555;padding:2px 8px;'
+                   'margin-right:6px">duplicate</span>')
+    if current:
+        legend += ('<span style="outline:3px solid #e8590c;outline-offset:-1px;padding:2px 8px;'
+                   'margin-right:6px">changed from current frame</span>')
+    legend += '<span style="border:2px dashed #bbb;padding:2px 8px">empty slot</span>'
+    tags = sorted({t for d in decks.values() for t in d["tags"]})
+    tag_legend = ""
+    if tags:
+        tag_legend = "<p>Deck color (left stripe): " + "".join(
+            f'<span style="border-left:7px solid {tag_css(t)};padding:2px 8px;'
+            f'margin-right:6px;background:#f4f4f4">{html.escape(t)}</span>' for t in tags) + "</p>"
+    sections = []
+    for i, (objective, k, slots, result, dups, info) in enumerate(proposals, 1):
+        best = " (best score)" if i == 1 and len(proposals) > 1 else ""
+        sections.append(
+            f"<h2>Proposal {i}{best} &mdash; {k} jokers in row 5</h2>"
+            f'<p class="m">score {objective:.0f}{html.escape(info)}</p>'
+            + grid_html(slots, result, dups, decks, current))
+    page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Card frame</title>
+<style>
+body{{font-family:sans-serif;margin:20px}}
+.g{{display:grid;grid-template-columns:repeat({COLS},1fr);gap:4px;max-width:1300px}}
+.c{{min-height:60px;padding:4px;font-size:12px;display:flex;flex-direction:column;
+justify-content:space-between;border-radius:4px;box-sizing:border-box}}
+small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{margin:28px 0 4px}}
+</style>
+<h1>Card frame</h1>
+<p>{legend}</p>
+{tag_legend}
+{''.join(sections)}"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(page)
+    print(f"HTML saved to {path} ({len(proposals)} proposal{'s' if len(proposals) != 1 else ''})")
+
+
+# --------------------------------------------------------------------------- command line
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        description="Choose which card of each country's deck goes in each slot of a 13x5 frame.")
+    ap.add_argument("decks", help="YAML file with the decks and your preferences")
+    ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
+    ap.add_argument("--fill", action="store_true",
+                    help="fill every slot, using extra cards of each deck as duplicates")
+    ap.add_argument("-n", "--proposals", type=int, default=1,
+                    help="number of distinct layouts to generate (default: 1)")
+    ap.add_argument("--current", help="table with the frame as it is hung now")
+    ap.add_argument("--move-cost", type=float, default=6,
+                    help="cost of moving or replacing a card already hung (default: 6)")
+    ap.add_argument("--change-jokers", action="store_true",
+                    help="with --current, let the number of jokers change")
+    ap.add_argument("--save", help="save the result as a table that --current can read")
+    ap.add_argument("--orientation", choices=["vertical", "horizontal"], default="vertical",
+                    help="table layout for --save: a row per rank (default) or per suit")
+    ap.add_argument("--dup-penalty", type=float, default=5,
+                    help="cost of each repeat of the same deck in --fill (default: 5)")
+    ap.add_argument("--spread", type=float, default=20,
+                    help="weight of keeping cards of the same deck apart (default: 20; 0 = off)")
+    ap.add_argument("--color-weight", type=float, default=4,
+                    help="weight of keeping decks of the same color apart (default: 4; 0 = off)")
+    ap.add_argument("--iterations", type=int, default=200000,
+                    help="annealing iterations per joker count (default: 200000)")
+    ap.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
+    ap.add_argument("--max-copies", type=int, default=None,
+                    help="most cards of one deck in --fill (default: automatic)")
+    ap.add_argument("--min-jokers", type=int, default=3, help="fewest jokers to try (default: 3)")
+    ap.add_argument("--max-jokers", type=int, default=9, help="most jokers to try (default: 9)")
+    ap.add_argument("--quiet", action="store_true", help="no progress messages")
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    print(f"Reading {a.decks}...")
+    decks = load_decks(a.decks)
+    n, total_slots = len(decks), ROWS * COLS
+    if n > total_slots:
+        sys.exit(f"There are {n} decks and only {total_slots} slots.")
+    with_color = sum(1 for d in decks.values() if d["tags"])
+    kw = dict(K=build_repulsion(decks, a.spread, a.color_weight), iterations=a.iterations)
+
+    if a.fill:
+        if n > 52:
+            sys.exit("Fill mode needs at most 52 decks (almost no slot is left to fill otherwise).")
+        print(f"{n} decks loaded. Fill mode: the other {total_slots - n} slots get duplicates.")
+        max_copies = a.max_copies or math.ceil(52 / n) + 2
+        if n * max_copies < 52:
+            sys.exit("--max-copies is too low to fill the frame.")
+        kw.update(max_copies=max_copies, dup_penalty=a.dup_penalty)
+    else:
+        print(f"{n} decks loaded, {total_slots - n} slots will stay empty.")
+    if with_color:
+        print(f"{with_color} decks have a color: tones will be balanced.")
+    elif a.color_weight > 0:
+        print("(No `color` fields in the YAML: tones are not balanced.)")
+
+    min_jokers, max_jokers = a.min_jokers, a.max_jokers
+    current = {}
+    if a.current:
+        current, current_k = load_current(a.current, decks)
+        if current_k and not a.change_jokers:
+            min_jokers = max_jokers = current_k
+        hung = {name for name, _ in current.values()}
+        new = [name for name in decks if name not in hung]
+        pinned = sum(1 for _, p in current.values() if p)
+        print(f"Current frame: {len(current)} cards hung"
+              f"{f', {pinned} pinned' if pinned else ''}"
+              f"{f' ({current_k} jokers)' if current_k else ''}.")
+        print(f"New decks (no card hung yet): {', '.join(new) if new else 'none'}")
+    kw.update(current=current or None, move_cost=a.move_cost)
+
+    claimed = {}
+    for name, deck in decks.items():
+        card = deck["required"]
+        if card and card not in (JOKER, BACK):
+            if card in claimed:
+                print(f"WARNING: {name} and {claimed[card]} both require {card}; "
+                      "only one can get it.")
+            claimed[card] = name
+
+    proposals = generate_proposals(decks, a.fill, min_jokers, max_jokers, kw,
+                                   max(1, a.proposals), a.seed, verbose=not a.quiet)
+    proposals.sort(key=lambda p: p[0], reverse=True)
+    if len(proposals) > 1:
+        print("\nProposals (best score first):")
+        for i, (objective, k, _, _, _, info) in enumerate(proposals, 1):
+            print(f"  {i}. score {objective:.0f}, {k} jokers{info}")
+        print("\nDetails of proposal 1:")
+    _, k, slots, result, dups, _ = proposals[0]
+    print_report(k, slots, result, dups, decks, current or None)
+    write_html(a.html, proposals, decks, current or None)
+    if a.save:
+        base, ext = os.path.splitext(a.save)
+        for i, (_, kk, _, res, _, _) in enumerate(proposals, 1):
+            path = a.save if len(proposals) == 1 else f"{base}_{i}{ext or '.md'}"
+            save_frame(path, kk, res, a.orientation)
+
+
+if __name__ == "__main__":
+    main()
