@@ -120,6 +120,10 @@ With `--current`, every card that has to move or be replaced has a cost (`--move
 moves when that really pays off, for example to give a deck one of its favorites. The result lists the exact
 changes, and in the HTML those slots are outlined in orange with the previous deck shown.
 
+The optimizer also starts from the frame you have, not just from a fresh layout, and finishes with a pass that
+applies every swap that still helps. So saving a result and running again with unchanged lists leaves the frame
+alone. A card only moves when the gain is larger than `--move-cost`; raise it if you want the frame stickier.
+
 ## Options
 
 | Option | Default | Description |

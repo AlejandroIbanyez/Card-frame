@@ -399,87 +399,182 @@ def print_changes(slots, result, current):
 
 # --------------------------------------------------------------------------- position optimizer
 
-def optimize_positions(owner, P, slots, K, iterations, seed, verbose):
-    """Simulated annealing over swaps of two slots' occupants.
+class _Layout:
+    """A layout with O(1) swap evaluation.
 
-    Pulls apart cards of the same deck (and decks of similar color) without giving up
-    preferences. owner[x] is the deck at slot x; index n means "empty". Returns
-    (owner, preference change, spread cost).
+    owner[x] is the deck at slot x (the last index means "empty"). E[d, w] is what deck d
+    would "feel" at slot w from everything currently hung, so a swap is scored from E alone
+    and E is only updated when a swap is applied.
+    """
 
-    E[d, w] is what deck d would "feel" in slot w from everything currently hung, so a
-    swap is scored in O(1) and E is only updated when a swap is accepted.
+    def __init__(self, owner, P, K, D0, is_joker, is_back):
+        self.P, self.K, self.D0 = P, K, D0
+        self.is_joker, self.is_back = is_joker, is_back
+        self.owner = list(owner)
+        slots = range(len(self.owner))
+        self.E = K[:, self.owner] @ D0
+        self.pref = float(sum(P[self.owner[x], x] for x in slots))
+        self.cost = 0.5 * float(sum(self.E[self.owner[x], x] for x in slots))
+        n1 = P.shape[0]
+        self.jokers, self.backs = [0] * n1, [0] * n1
+        for x, d in enumerate(self.owner):
+            self.jokers[d] += is_joker[x]
+            self.backs[d] += is_back[x]
+        # Never give a deck more jokers/backs than it already has (and at least one).
+        self.joker_cap = [max(1, v) for v in self.jokers]
+        self.back_cap = [max(1, v) for v in self.backs]
+        self.joker_cap[-1] = self.back_cap[-1] = 10**9
+
+    def delta(self, x, y):
+        """(d_pref, d_cost, dj, db) if slots x and y swapped occupants, or None if not allowed."""
+        owner, P, K, E = self.owner, self.P, self.K, self.E
+        A, B = owner[x], owner[y]
+        if A == B:
+            return None
+        pref_Ay, pref_Bx = P[A, y], P[B, x]
+        if pref_Ay <= P_IMPOSSIBLE / 2 or pref_Bx <= P_IMPOSSIBLE / 2:
+            return None
+        dj = self.is_joker[y] - self.is_joker[x]
+        db = self.is_back[y] - self.is_back[x]
+        if dj and (self.jokers[A] + dj > self.joker_cap[A] or self.jokers[B] - dj > self.joker_cap[B]):
+            return None
+        if db and (self.backs[A] + db > self.back_cap[A] or self.backs[B] - db > self.back_cap[B]):
+            return None
+        d_pref = pref_Ay + pref_Bx - P[A, x] - P[B, y]
+        dxy = self.D0[x, y]
+        kab = K[A, B] * dxy
+        d_cost = (E[A, y] - K[A, A] * dxy) + (E[B, x] - K[B, B] * dxy) \
+            - (E[A, x] - kab) - (E[B, y] - kab)
+        return d_pref, d_cost, dj, db
+
+    def swap(self, x, y, d_pref, d_cost, dj, db):
+        A, B = self.owner[x], self.owner[y]
+        self.owner[x], self.owner[y] = B, A
+        self.E += np.outer(self.K[:, B] - self.K[:, A], self.D0[x] - self.D0[y])
+        self.jokers[A] += dj
+        self.jokers[B] -= dj
+        self.backs[A] += db
+        self.backs[B] -= db
+        self.pref += d_pref
+        self.cost += d_cost
+
+
+def optimize_positions(owner, P, slots, K, iterations, seed, verbose, t_start=None):
+    """Move decks between slots to keep same-deck and same-color cards apart.
+
+    Simulated annealing over swaps of two slots' occupants, followed by a greedy pass that
+    applies every swap that still helps, so the result is a local optimum: running it again
+    on its own output changes nothing. `t_start` is the initial temperature; a low value
+    refines the given layout instead of reshuffling it. Returns (owner, spread cost).
     """
     S = len(slots)
-    n1 = P.shape[0]
-    n = n1 - 1
     pos = np.array([(r, c) for r, c, _ in slots], dtype=float)
     d2 = ((pos[:, None, :] - pos[None, :, :]) ** 2).sum(-1)
     np.fill_diagonal(d2, 1.0)
     D0 = 1.0 / d2
     np.fill_diagonal(D0, 0.0)
-
     is_joker = [int(t == JOKER) for _, _, t in slots]
     is_back = [int(t == BACK) for _, _, t in slots]
-    owner = list(owner)
-    E = K[:, owner] @ D0
-    pref0 = float(sum(P[owner[x], x] for x in range(S)))
-    pref = pref0
-    cost = 0.5 * float(sum(E[owner[x], x] for x in range(S)))
 
-    # Never add jokers/backs to a deck beyond what it already has (at least one).
-    jokers, backs = [0] * n1, [0] * n1
+    state = _Layout(owner, P, K, D0, is_joker, is_back)
+    if K.max() <= 0:
+        return state.owner, state.cost
+
+    if iterations > 0:
+        rng = random.Random(seed)
+        t_hi = t_start if t_start is not None else max(float(K.max()), 1.0)
+        t_lo = min(0.05, t_hi)
+        alpha = (t_lo / t_hi) ** (1.0 / iterations)
+        temp = t_hi
+        best_value, best_owner = state.pref - state.cost, list(state.owner)
+        quarter = iterations // 4
+        for it in range(1, iterations + 1):
+            temp *= alpha
+            if verbose and quarter and it % quarter == 0:
+                print(f"{100 * it // iterations}%", end=" ", flush=True)
+            x, y = rng.randrange(S), rng.randrange(S)
+            d = state.delta(x, y)
+            if d is None:
+                continue
+            gain = d[0] - d[1]
+            if gain < 0 and (gain < -30 * temp or rng.random() >= math.exp(gain / temp)):
+                continue
+            state.swap(x, y, *d)
+            value = state.pref - state.cost
+            if value > best_value + 1e-9:
+                best_value, best_owner = value, list(state.owner)
+        state = _Layout(best_owner, P, K, D0, is_joker, is_back)
+
+    improved = True
+    while improved:
+        improved = False
+        for x in range(S):
+            for y in range(x + 1, S):
+                d = state.delta(x, y)
+                if d is not None and d[0] - d[1] > 1e-9:
+                    state.swap(x, y, *d)
+                    improved = True
+    return state.owner, state.cost
+
+
+def owner_from_current(decks, slots, current, fill):
+    """The current frame as an owner list, or None if it no longer fits these decks.
+
+    It fits when every hung card is still usable and the frame is complete: in fill mode every
+    slot is occupied and every deck appears; otherwise every deck appears exactly once.
+    """
+    if not current:
+        return None
+    names = list(decks)
+    index = {name: i for i, name in enumerate(names)}
+    n = len(names)
+    owner = [n] * len(slots)
+    for x, (r, c, card) in enumerate(slots):
+        if (r, c) in current:
+            name = current[(r, c)][0]
+            if card_score(decks[name], card) <= P_IMPOSSIBLE / 2:
+                return None
+            owner[x] = index[name]
+    placed = [d for d in owner if d < n]
+    if len(set(placed)) < n or (fill and len(placed) < len(owner)) or (not fill and len(placed) > n):
+        return None
+    return owner
+
+
+def preference_total(owner, P):
+    return float(sum(P[d, x] for x, d in enumerate(owner)))
+
+
+def duplicate_cost(owner, slots, n, dup_penalty):
+    """Fill-mode cost of repeats: the j-th extra normal card of a deck costs dup_penalty * j,
+    and a second joker or back costs P_EXTRA."""
+    normal, jokers, backs = [0] * n, [0] * n, [0] * n
     for x, d in enumerate(owner):
-        jokers[d] += is_joker[x]
-        backs[d] += is_back[x]
-    joker_cap = [max(1, v) for v in jokers]
-    back_cap = [max(1, v) for v in backs]
-    joker_cap[n] = back_cap[n] = 10**9
+        if d < n:
+            kind = slots[x][2]
+            if kind == JOKER:
+                jokers[d] += 1
+            elif kind == BACK:
+                backs[d] += 1
+            else:
+                normal[d] += 1
+    extras = sum(max(0, v - 1) for v in jokers + backs)
+    return sum(dup_penalty * c * (c - 1) / 2 for c in normal) + P_EXTRA * extras
 
-    best = (pref - cost, list(owner), pref, cost)
-    if K.max() <= 0 or iterations <= 0:
-        return owner, 0.0, cost
 
-    rng = random.Random(seed)
-    t_start, t_end = max(float(K.max()), 1.0), 0.05
-    alpha = (t_end / t_start) ** (1.0 / iterations)
-    temp = t_start
-    quarter = iterations // 4
-    for it in range(1, iterations + 1):
-        temp *= alpha
-        if verbose and quarter and it % quarter == 0:
-            print(f"{100 * it // iterations}%", end=" ", flush=True)
-        x, y = rng.randrange(S), rng.randrange(S)
-        A, B = owner[x], owner[y]
-        if A == B:
-            continue
-        pref_Ay, pref_Bx = P[A, y], P[B, x]
-        if pref_Ay <= P_IMPOSSIBLE / 2 or pref_Bx <= P_IMPOSSIBLE / 2:
-            continue
-        dj = is_joker[y] - is_joker[x]
-        db = is_back[y] - is_back[x]
-        if dj and (jokers[A] + dj > joker_cap[A] or jokers[B] - dj > joker_cap[B]):
-            continue
-        if db and (backs[A] + db > back_cap[A] or backs[B] - db > back_cap[B]):
-            continue
-        d_pref = pref_Ay + pref_Bx - P[A, x] - P[B, y]
-        dxy = D0[x, y]
-        kab = K[A, B] * dxy
-        d_cost = (E[A, y] - K[A, A] * dxy) + (E[B, x] - K[B, B] * dxy) \
-            - (E[A, x] - kab) - (E[B, y] - kab)
-        delta = d_pref - d_cost
-        if delta < 0 and (delta < -30 * temp or rng.random() >= math.exp(delta / temp)):
-            continue
-        owner[x], owner[y] = B, A
-        E += np.outer(K[:, B] - K[:, A], D0[x] - D0[y])
-        jokers[A] += dj
-        jokers[B] -= dj
-        backs[A] += db
-        backs[B] -= db
-        pref += d_pref
-        cost += d_cost
-        if pref - cost > best[0] + 1e-9:
-            best = (pref - cost, list(owner), pref, cost)
-    return best[1], best[2] - pref0, best[3]
+def refine(starts, P, slots, K, iterations, seed, verbose, t_start, penalty):
+    """Optimize positions from each start and keep the best. Earlier starts win ties.
+
+    penalty(owner) is the part of the objective the optimizer does not move (e.g. duplicates).
+    Returns (objective, owner, spread cost).
+    """
+    best = None
+    for start in starts:
+        owner, spread = optimize_positions(start, P, slots, K, iterations, seed, verbose, t_start)
+        value = preference_total(owner, P) - spread - penalty(owner)
+        if best is None or value > best[0] + 1e-9:
+            best = (value, owner, spread)
+    return best
 
 
 # --------------------------------------------------------------------------- solvers
@@ -508,8 +603,10 @@ def solve_unique(decks, k, K, iterations, seed, verbose=True, current=None, move
     spread, has_color = 0.0, any(d["tags"] for d in decks.values())
     if has_color:
         P = np.vstack([base, np.zeros((1, S))])
-        owner, d_pref, spread = optimize_positions(owner, P, slots, K, iterations, seed, verbose)
-        total += d_pref - spread
+        warm = owner_from_current(decks, slots, current, fill=False)
+        starts = ([warm] if warm else []) + [owner]
+        total, owner, spread = refine(starts, P, slots, K, iterations, seed, verbose,
+                                      max(move_cost, 1.0) if current else None, lambda o: 0.0)
     result = {(slots[x][0], slots[x][1]): names[owner[x]] for x in range(S) if owner[x] < n}
     info = (summary(result, decks, slots, spread, has_color, False, current)
             if has_color or current else "")
@@ -558,7 +655,6 @@ def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=T
         return None
     if len({copies[c][0] for c in cs if copies[c][1] == "N" and copies[c][2] == 0}) < n:
         return None
-    total = value[rows, cs].sum() - P_FIRST * n
 
     owner = [n] * S
     for slot_i, copy_i in zip(rows, cs):
@@ -566,12 +662,18 @@ def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=T
     prefs = np.array([[card_score(decks[nm], t) for _, _, t in slots] for nm in names], dtype=float)
     prefs = np.where(prefs > P_IMPOSSIBLE / 2, prefs + B, prefs)
     P = np.vstack([prefs, np.zeros((1, S))])
-    owner, d_pref, spread = optimize_positions(owner, P, slots, K, iterations, seed, verbose)
+    # The assignment only decides how many cards each deck gets; when a frame is already hung,
+    # also start from it, so an unchanged setup stays exactly as it is.
+    warm = owner_from_current(decks, slots, current, fill=True)
+    starts = ([warm] if warm else []) + [owner]
+    total, owner, spread = refine(
+        starts, P, slots, K, iterations, seed, verbose, max(move_cost, 1.0) if current else None,
+        lambda o: duplicate_cost(o, slots, n, dup_penalty))
     result = {(slots[x][0], slots[x][1]): names[owner[x]] for x in range(S)}
     dups = mark_duplicates(result, slots, decks)
     has_color = any(d["tags"] for d in decks.values())
     info = summary(result, decks, slots, spread, has_color, True, current)
-    return total + d_pref - spread, slots, result, dups, info
+    return total, slots, result, dups, info
 
 
 def search_layouts(decks, solver, min_jokers, max_jokers, verbose=True, **kw):

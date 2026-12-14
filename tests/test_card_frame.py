@@ -205,12 +205,24 @@ def test_optimizer_tracks_its_cost_incrementally():
     names = list(decks)
     owner = [names.index(result[(r, c)]) for r, c, _ in slots]
     P = np.zeros((len(names) + 1, len(slots)))
-    best_owner, _, tracked = cf.optimize_positions(owner, P, slots, K, 20000, 1, False)
+    best_owner, tracked = cf.optimize_positions(owner, P, slots, K, 20000, 1, False)
     pos = [(r, c) for r, c, _ in slots]
     total = sum(K[best_owner[x], best_owner[y]]
                 / ((pos[x][0] - pos[y][0]) ** 2 + (pos[x][1] - pos[y][1]) ** 2)
                 for x in range(len(pos)) for y in range(x + 1, len(pos)))
     assert tracked == pytest.approx(total, rel=1e-9)
+
+
+def test_optimizer_output_is_a_local_optimum():
+    decks = make_decks(11)
+    K = cf.build_repulsion(decks, 20, 4)
+    _, slots, result, _, _ = solve(decks, fill=True)
+    names = list(decks)
+    owner = [names.index(result[(r, c)]) for r, c, _ in slots]
+    P = np.zeros((len(names) + 1, len(slots)))
+    once, cost = cf.optimize_positions(owner, P, slots, K, 5000, 3, False)
+    twice, cost_again = cf.optimize_positions(once, P, slots, K, 0, 3, False)
+    assert twice == once and cost_again == pytest.approx(cost)
 
 
 def test_same_seed_gives_the_same_result():
@@ -300,6 +312,36 @@ def test_pinned_slot_is_never_taken():
     current = {target: ("Deck00", True)}
     _, _, result, _, _ = solve(decks, current=current)
     assert result[target] == "Deck00"
+
+
+@pytest.mark.parametrize("fill", [False, True])
+@pytest.mark.parametrize("seed", range(4))
+def test_rerunning_with_unchanged_lists_changes_nothing(fill, seed):
+    decks = make_decks(18 if fill else 14, seed=seed)
+    first = solve(decks, fill=fill, iterations=60000)[2]
+    current = {pos: (name, False) for pos, name in first.items()}
+    again = solve(decks, fill=fill, iterations=60000, current=current, move_cost=12)[2]
+    assert cf.count_changes(again, current) == (0, 0)
+
+
+def test_adding_decks_keeps_most_of_the_frame():
+    decks = make_decks(15, seed=1)
+    first = solve(decks, fill=True)[2]
+    current = {pos: (name, False) for pos, name in first.items()}
+    decks.update({f"New{i}": d for i, d in make_decks(3, seed=51).items()})
+    kept = solve(decks, fill=True, current=current, move_cost=6)[2]
+    fresh = solve(decks, fill=True)[2]
+    assert cf.count_changes(kept, current)[0] * 2 < cf.count_changes(fresh, current)[0]
+
+
+def test_current_frame_that_no_longer_fits_is_ignored():
+    decks = make_decks(6, colors=())
+    slots = cf.build_slots(5)
+    types = slot_types(slots)
+    pos = next(p for p, t in types.items() if t == "5♠")
+    decks["Deck00"]["missing"].add("5♠")
+    assert cf.owner_from_current(decks, slots, {pos: ("Deck00", False)}, fill=False) is None
+    assert cf.owner_from_current(decks, slots, {}, fill=False) is None
 
 
 # --------------------------------------------------------------------------- command line

@@ -11,7 +11,7 @@ jokers: 3
 | 3    | ·       | ·        | · | ·           | ·       | BACK   |
 | 4    | ·       | ·        | · | ·           | Poland  | BACK   |
 | 5    | ·       | Portugal | · | ·           | ·       | BACK   |
-| 6    | ·       | Germany  | · | ·           | ·       | JOKER  |
+| 6    | ·       | ·        | · | ·           | Germany | JOKER  |
 | 7    | ·       | ·        | · | ·           | Norway  | JOKER  |
 | 8    | ·       | ·        | · | ·           | ·       | JOKER  |
 | 9    | ·       | ·        | · | ·           | ·       | BACK   |
