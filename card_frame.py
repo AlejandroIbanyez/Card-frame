@@ -33,6 +33,7 @@ P_REQUIRED = 1000
 P_FAVORITE = 10
 P_SECOND = 3
 P_NEUTRAL = 0
+P_AVOID = -10          # usable, but only as a last resort
 P_IMPOSSIBLE = -10**6  # the deck does not have this card
 P_FIRST = 10**5        # fill mode: makes sure every deck appears at least once
 P_EXTRA = 500          # fill mode: penalty for a second joker or back of the same deck
@@ -52,7 +53,7 @@ TAG_COLORS = {
     "teal": "#1fb5ad", "beige": "#d8c3a0", "cream": "#f1e6c8",
 }
 
-DECK_KEYS = {"favorites", "second_choices", "required", "no_joker", "color"}
+DECK_KEYS = {"favorites", "second_choices", "required", "missing", "avoid", "no_joker", "color"}
 EMPTY_CELLS = {"", "-", "~", "·", ".", "null"}
 
 
@@ -109,21 +110,27 @@ def load_decks(path):
             "favorites": expand_cards(d.get("favorites")),
             "second": expand_cards(d.get("second_choices")),
             "required": parse_card(d["required"]) if d.get("required") else None,
-            "no_joker": bool(d.get("no_joker", False)),
+            "missing": expand_cards(d.get("missing")) | ({JOKER} if d.get("no_joker") else set()),
+            "avoid": expand_cards(d.get("avoid")),
             "tags": parse_tags(d.get("color")),
         }
         wanted = deck["favorites"] | deck["second"] | {deck["required"]}
-        if deck["no_joker"] and JOKER in wanted:
-            print(f"WARNING: {name} is marked no_joker but lists the joker.")
+        for card in sorted(wanted & deck["missing"] & {JOKER, BACK}):
+            print(f"WARNING: {name} lists {card} but it is marked as missing.")
+        if deck["required"] in deck["missing"] | deck["avoid"]:
+            print(f"WARNING: {name}: the required card {deck['required']} is also missing/avoided.")
         decks[str(name)] = deck
     return decks
 
 
 def card_score(deck, card):
-    if card == JOKER and deck["no_joker"]:
+    """Value of a card for a deck. Precedence: missing > required > avoid > favorite > second."""
+    if card in deck["missing"]:
         return P_IMPOSSIBLE
     if card == deck["required"]:
         return P_REQUIRED
+    if card in deck["avoid"]:
+        return P_AVOID
     if card in deck["favorites"]:
         return P_FAVORITE
     if card in deck["second"]:
@@ -134,6 +141,8 @@ def card_score(deck, card):
 def category(deck, card):
     if card == deck["required"]:
         return "required"
+    if card in deck["avoid"]:
+        return "avoid"
     if card in deck["favorites"]:
         return "favorite"
     if card in deck["second"]:
@@ -650,6 +659,7 @@ CATEGORY_COLORS = {
     "favorite": "#7ccf8c",
     "second": "#9cc4ee",
     "neutral": "#e0e0e0",
+    "avoid": "#f2a5a5",
 }
 
 

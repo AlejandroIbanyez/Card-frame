@@ -22,7 +22,8 @@ def make_decks(n, seed=0, colors=("red", "blue", "green")):
             "favorites": set(picks[:5]),
             "second": set(picks[5:]),
             "required": None,
-            "no_joker": False,
+            "missing": set(),
+            "avoid": set(),
             "tags": [rng.choice(colors)] if colors else [],
         }
     return decks
@@ -78,6 +79,52 @@ def test_unknown_yaml_keys_are_reported(tmp_path, capsys):
     assert "unknown keys" in capsys.readouterr().out
 
 
+# --------------------------------------------------------------------------- missing and avoid
+
+def load_one(tmp_path, text):
+    f = tmp_path / "d.yaml"
+    f.write_text(text, encoding="utf-8")
+    return cf.load_decks(f)
+
+
+def test_no_joker_is_shorthand_for_missing_joker(tmp_path):
+    decks = load_one(tmp_path, "Japan:\n  no_joker: true\nPeru:\n  missing: [JOKER, 7♣]\n")
+    assert cf.JOKER in decks["Japan"]["missing"]
+    assert decks["Peru"]["missing"] == {cf.JOKER, "7♣"}
+
+
+def test_missing_and_avoid_precedence(tmp_path):
+    decks = load_one(tmp_path, "Japan:\n  favorites: [FACES, ANY]\n  avoid: [K♠]\n  missing: [Q♥]\n"
+                               "  required: A♠\n")
+    japan = decks["Japan"]
+    assert cf.card_score(japan, "Q♥") == cf.P_IMPOSSIBLE   # missing beats everything
+    assert cf.card_score(japan, "A♠") == cf.P_REQUIRED
+    assert cf.card_score(japan, "K♠") == cf.P_AVOID        # "faces except K♠"
+    assert cf.card_score(japan, "J♠") == cf.P_FAVORITE
+
+
+def test_required_card_that_is_missing_is_reported(tmp_path, capsys):
+    load_one(tmp_path, "Japan:\n  required: A♠\n  missing: [A♠]\n")
+    assert "required card A♠" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fill", [False, True])
+def test_missing_cards_are_never_placed(fill):
+    decks = make_decks(9, colors=())
+    decks["Deck02"]["missing"] = {c for c in ALL_CARDS if c.endswith("♠")}
+    _, slots, result, _, _ = solve(decks, fill=fill)
+    types = slot_types(slots)
+    assert not any(n == "Deck02" and types[p].endswith("♠") for p, n in result.items())
+
+
+def test_avoided_cards_are_a_last_resort():
+    decks = make_decks(6, colors=())
+    decks["Deck01"].update(favorites=set(), second=set(), avoid=set(ALL_CARDS))
+    _, slots, result, _, _ = solve(decks)
+    slot = next(p for p, n in result.items() if n == "Deck01")
+    assert slot_types(slots)[slot] in (cf.JOKER, cf.BACK)   # neutral beats avoid
+
+
 # --------------------------------------------------------------------------- default mode
 
 def test_unique_mode_gives_each_deck_one_slot_and_honors_favorites():
@@ -101,7 +148,7 @@ def test_required_card_wins_over_favorites():
 
 def test_no_joker_deck_never_gets_a_joker():
     decks = make_decks(7, colors=())
-    decks["Deck03"]["no_joker"] = True
+    decks["Deck03"]["missing"].add(cf.JOKER)
     decks["Deck03"]["favorites"].add(cf.JOKER)
     _, slots, result, _, _ = solve(decks, fill=True)
     types = slot_types(slots)

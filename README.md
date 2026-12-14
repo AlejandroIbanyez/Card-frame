@@ -61,7 +61,8 @@ Japan:
   favorites: [A♠, K♥, JOKER]  # cards you love
   second_choices: [Q♣, 3♠, BACK]
   required: A♠                # this card must be the one used
-  no_joker: true              # the deck has no joker
+  missing: [JOKER, 7♣]        # cards this deck does not have (or can't be used)
+  avoid: [K♠]                 # cards you would rather not see: used only as a last resort
 ```
 
 | Key | Meaning |
@@ -69,7 +70,9 @@ Japan:
 | `favorites` | Cards you love. Worth 10 points. |
 | `second_choices` | Acceptable alternatives. Worth 3 points. |
 | `required` | A card that must go in this deck's slot. Worth 1000, so it wins any conflict. If two decks require the same card, only one gets it and you are warned. |
-| `no_joker` | The deck has no joker, so it is never given a joker slot. |
+| `missing` | Cards the deck does not have, or that are unusable (damaged, say). They are never placed. |
+| `avoid` | Cards you would rather not see in the frame. They are used only when nothing better is left, and shown in light red in the HTML. |
+| `no_joker` | Shorthand for `missing: [JOKER]`. |
 | `color` | One tone or a list of tones, used by the color balance. Decks that share tones are kept apart. |
 
 Cards are written `A♠`, `10♥`, `K♦`, `7♣`, or with letters (`AS`, `10H`, `KD`, `7C`; `S H D C` are spades, hearts,
@@ -78,6 +81,10 @@ diamonds, clubs). `JOKER` and `BACK` are also valid. A card that is not in any l
 The groups `ANY` (all 52 cards), `FACES` (J, Q, K) and `ACES` can be used inside `favorites` and
 `second_choices`. They never include the joker or the back. A deck with `favorites: [ANY]` becomes a wildcard
 that fills whatever gaps the other decks leave.
+
+When a card appears in several lists, the first applicable rule wins: `missing`, then `required`, then `avoid`,
+then `favorites`, then `second_choices`. So `favorites: [FACES]` with `avoid: [K♠]` means "any face card except
+the king of spades".
 
 ### The frame
 

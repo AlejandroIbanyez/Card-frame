@@ -1,7 +1,9 @@
 # Example decks. Every key is optional.
 #   favorites, second_choices : cards you like (favorites are preferred over second choices)
 #   required                  : this card must be the one used for the deck
-#   no_joker                  : the deck has no joker
+#   missing                   : cards the deck does not have or that cannot be used
+#   avoid                     : cards you would rather not see (used only as a last resort)
+#   no_joker                  : shorthand for missing: [JOKER]
 #   color                     : dominant tone(s), free text, used to balance tones in the frame
 # Cards are written like A♠ 10♥ K♦ 7♣ or AS 10H KD 7C. JOKER and BACK are valid too.
 # Groups: ANY (all 52 cards), FACES (J, Q, K) and ACES.
@@ -35,6 +37,7 @@ Austria:
   color: gold
   favorites: [FACES]
   second_choices: [ACES]
+  missing: [A♦]               # the ace of diamonds is damaged
 Czechia:
   color: [blue, red]
   second_choices: [ANY]
@@ -50,6 +53,7 @@ Wales:
   color: [red, green]
   favorites: [A♣, 10♠]
   second_choices: [BACK, 4♥]
+  avoid: [K♣, 2♦]
 Poland:
   color: [red, light]
   favorites: [J♦, 5♠, BACK]
