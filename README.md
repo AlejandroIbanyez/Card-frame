@@ -8,6 +8,8 @@ complicated fast. This script does it.
 It treats the layout as an **assignment problem** and solves it exactly, so you get the best
 possible overall result for your preferences instead of a first-come, first-served one.
 
+[See a live example](https://alejandroibanyez.github.io/Card-frame/examples/frame.html)
+
 ## Features
 
 - Two levels of preference per deck (favorites and second choices), plus a card that is **required**.
