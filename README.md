@@ -8,6 +8,8 @@ complicated fast. This script does it.
 It treats the layout as an **assignment problem** and solves it exactly, so you get the best
 possible overall result for your preferences instead of a first-come, first-served one.
 
+![Example output](docs/frame.png)
+
 [See a live example](https://alejandroibanyez.github.io/Card-frame/examples/frame.html)
 
 ## Features
@@ -36,7 +38,7 @@ pip install -r requirements.txt
 python card_frame.py examples/decks.yaml
 ```
 
-This prints the layout and writes `frame.html`, a picture of the frame: each slot shows the deck
+This prints the layout and writes `frame.html`, a picture of the frame ([live example](https://alejandroibanyez.github.io/Card-frame/examples/frame.html)): each slot shows the deck
 and is colored by how much you like that card (gold = required, green = favorite, blue = second
 choice, gray = neither).
 
