@@ -765,6 +765,44 @@ CATEGORY_COLORS = {
 }
 
 
+def _holder_text(card, holders, decks):
+    who = holders.get(card, [])
+    if not who:
+        return "slot left free"
+    if card in (JOKER, BACK):
+        names = sorted({name for name, _ in who})
+        shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        return f"all {card.lower()} slots go to {shown}"
+    name, is_dup = who[0]
+    return f"held by {name} ({'dup, ' if is_dup else ''}{category(decks[name], card)})"
+
+
+def explain_misses(slots, result, dups, decks):
+    """For each deck that got less than the best it rated, say who holds the better cards."""
+    card_at = {(r, c): t for r, c, t in slots}
+    holders, mine = {}, {}
+    for pos, name in result.items():
+        holders.setdefault(card_at[pos], []).append((name, pos in dups))
+        mine.setdefault(name, []).append(card_at[pos])
+    order = {card: i for i, card in enumerate(dict.fromkeys(card_at[(r, c)] for r, c, _ in slots))}
+    lines = []
+    for name in sorted(decks):
+        deck = decks[name]
+        if name not in mine:
+            continue
+        main = max(mine[name], key=lambda c: (card_score(deck, c), c not in (JOKER, BACK)))
+        top = card_score(deck, main)
+        better = sorted((c for c in order if card_score(deck, c) > top),
+                        key=lambda c: (-card_score(deck, c), order[c]))
+        if not better:
+            continue
+        wanted = "; ".join(f"{c} ({category(deck, c)}): {_holder_text(c, holders, decks)}"
+                           for c in better[:3])
+        more = f"; and {len(better) - 3} more" if len(better) > 3 else ""
+        lines.append(f"{name}: has {main} ({category(deck, main)}), wanted {wanted}{more}")
+    return lines
+
+
 def print_report(k, slots, result, dups, decks, current=None):
     card_at = {(r, c): t for r, c, t in slots}
     print(f"\nJokers in row 5: {k} ({(COLS - k) // 2} backs on each side)\n")
@@ -796,6 +834,10 @@ def print_report(k, slots, result, dups, decks, current=None):
         if required and required not in [card_at[p] for p in plist]:
             warning = f"   !! REQUIRED CARD NOT GIVEN ({required}) !!"
         print(f"{name:<20}{', '.join(parts)}{warning}")
+    misses = explain_misses(slots, result, dups, decks)
+    print("\nMissed preferences:" if misses else "\nEvery deck got its top-rated card.")
+    for line in misses:
+        print(f"  {line}")
     print(f"\nEmpty slots: {len(slots) - len(result)}")
     if current:
         print_changes(slots, result, current)

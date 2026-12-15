@@ -232,6 +232,46 @@ def test_same_seed_gives_the_same_result():
     assert a == b
 
 
+# --------------------------------------------------------------------------- explanations
+
+def explain(decks, result, slots):
+    return cf.explain_misses(slots, result, set(), decks)
+
+
+def test_explains_who_took_a_better_card():
+    decks = make_decks(4, colors=())
+    decks["Deck00"]["required"] = "9♠"
+    decks["Deck01"].update(favorites={"9♠"}, second=set())
+    _, slots, result, _, _ = solve(decks)
+    lines = [ln for ln in explain(decks, result, slots) if ln.startswith("Deck01")]
+    assert len(lines) == 1
+    assert "9♠ (favorite): held by Deck00 (required)" in lines[0]
+
+
+def test_nothing_to_explain_when_everyone_got_a_favorite():
+    decks = make_decks(8, colors=())
+    _, slots, result, _, _ = solve(decks)
+    assert explain(decks, result, slots) == []
+
+
+def test_explains_contested_jokers():
+    decks = make_decks(6, colors=())
+    for d in decks.values():
+        d.update(favorites={cf.JOKER}, second=set())
+    _, slots, result, _, _ = solve(decks, k=3)
+    lines = explain(decks, result, slots)
+    assert len(lines) == 3 and all("all joker slots go to" in ln for ln in lines)
+
+
+def test_explains_a_card_left_free():
+    decks = make_decks(1, colors=())
+    decks["Deck00"].update(favorites={"6♠"}, second=set())
+    slots = cf.build_slots(5)
+    pos = next(p for p, t in slot_types(slots).items() if t == "5♠")
+    lines = explain(decks, {pos: "Deck00"}, slots)
+    assert lines and "6♠ (favorite): slot left free" in lines[0]
+
+
 # --------------------------------------------------------------------------- saved frame
 
 @pytest.mark.parametrize("orientation", ["vertical", "horizontal"])

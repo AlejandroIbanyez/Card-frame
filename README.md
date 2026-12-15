@@ -124,6 +124,21 @@ The optimizer also starts from the frame you have, not just from a fresh layout,
 applies every swap that still helps. So saving a result and running again with unchanged lists leaves the frame
 alone. A card only moves when the gain is larger than `--move-cost`; raise it if you want the frame stickier.
 
+## Understanding the result
+
+After the layout, the report lists every deck that got less than the best card it rated, and who holds the
+better ones. This is the quickest way to see which lists to adjust. For example, with two decks requiring the
+same card and four decks that only want the joker but just three joker slots:
+
+```
+Missed preferences:
+  Germany: has A♣ (neutral), wanted JOKER (favorite): all joker slots go to England, Norway, Poland
+  Italy: has K♥ (favorite), wanted A♠ (required): held by Japan (required)
+```
+
+If every deck got its top-rated card, it says so instead. Cards of the same value are not counted as missed:
+a deck that has one favorite is not reported for lacking another.
+
 ## Options
 
 | Option | Default | Description |
