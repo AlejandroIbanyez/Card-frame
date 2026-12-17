@@ -56,6 +56,18 @@ def spanish_frame(tmp_path, text=SPANISH):
     return cf.load_frame(path)
 
 
+PLAIN = """
+ranks: [A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K]
+suits: [hearts, clubs, diamonds, spades]
+groups: {FACES: [J, Q, K]}
+special_row: false
+"""
+
+
+def plain_frame(tmp_path):
+    return spanish_frame(tmp_path, PLAIN)
+
+
 def slot_types(slots):
     return {(r, c): t for r, c, t in slots}
 
@@ -184,6 +196,69 @@ def test_jokers_line_is_validated_against_the_frame(tmp_path):
     path.write_text(path.read_text(encoding="utf-8").replace("jokers: 4", "jokers: 5"), encoding="utf-8")
     with pytest.raises(SystemExit):
         cf.load_current(path, {}, frame)
+
+
+# --------------------------------------------------------------------------- frames without a joker row
+
+def test_frame_without_special_row(tmp_path):
+    frame = plain_frame(tmp_path)
+    assert (frame.cols, frame.rows, frame.slot_count) == (13, 4, 52)
+    assert frame.joker_counts() == [0] and frame.joker_counts(3, 9) == [0]
+    slots = frame.build_slots(0)
+    assert len(slots) == 52 and not {cf.JOKER, cf.BACK} & {t for _, _, t in slots}
+    with pytest.raises(ValueError):
+        frame.parse_card("JOKER")
+    assert frame.row_of("Row 4") is None
+
+
+def test_special_row_must_be_a_boolean(tmp_path):
+    path = tmp_path / "f.yaml"
+    path.write_text("ranks: [A]\nsuits: [x]\nspecial_row: maybe\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        cf.load_frame(path)
+
+
+@pytest.mark.parametrize("fill", [False, True])
+def test_solvers_on_a_frame_without_special_row(tmp_path, fill):
+    frame = plain_frame(tmp_path)
+    decks = {f"D{i}": {"favorites": {"A" + frame.suits[i % 4], "K" + frame.suits[i % 4]},
+                       "second": set(), "required": None, "missing": set(), "avoid": set(),
+                       "tags": ["red"] if i % 2 else ["blue"]} for i in range(10)}
+    K = cf.build_repulsion(decks, 20, 4)
+    kw = dict(K=K, iterations=20000, seed=0, verbose=False)
+    if fill:
+        out = cf.solve_fill(decks, frame, 0, max_copies=math.ceil(52 / 10) + 2, dup_penalty=5, **kw)
+    else:
+        out = cf.solve_unique(decks, frame, 0, **kw)
+    _, slots, result, dups, _ = out
+    assert set(result.values()) == set(decks)
+    assert len(result) == (52 if fill else 10)
+    if fill:
+        assert cf.same_deck_neighbors(result) <= 2
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_saved_table_without_special_row(tmp_path, orientation):
+    frame = plain_frame(tmp_path)
+    decks = {"Peru": {"favorites": set(), "second": set(), "required": None, "missing": set(),
+                      "avoid": set(), "tags": []}}
+    result = {(0, 0): "Peru", (3, 12): "Peru"}
+    path = tmp_path / "t.md"
+    cf.save_frame(path, frame, 0, result, orientation)
+    text = path.read_text(encoding="utf-8")
+    assert "jokers:" not in text and "Row" not in text and "(type)" not in text
+    current, k = cf.load_current(path, decks, frame)
+    assert k is None and {pos: n for pos, (n, _) in current.items()} == result
+
+
+def test_jokers_and_backs_in_the_decks_file_are_ignored_with_a_warning(tmp_path, capsys):
+    frame = plain_frame(tmp_path)
+    f = tmp_path / "d.yaml"
+    f.write_text("Peru:\n  favorites: [JOKER, Aspades]\n  required: BACK\n  missing: [BACK]\n",
+                 encoding="utf-8")
+    decks = cf.load_decks(f, frame)
+    assert decks["Peru"]["favorites"] == {"Aspades"} and decks["Peru"]["required"] is None
+    assert capsys.readouterr().out.count("no joker row") == 3   # favorites, required, missing
 
 
 # --------------------------------------------------------------------------- missing and avoid
@@ -509,6 +584,21 @@ def test_command_line_with_a_custom_frame(tmp_path):
                            capture_output=True, text=True)
     assert again.returncode == 0, again.stderr + again.stdout
     assert "Current frame: 50 cards hung" in again.stdout
+
+
+def test_command_line_without_joker_row(tmp_path):
+    (tmp_path / "frame.yaml").write_text(PLAIN, encoding="utf-8")
+    (tmp_path / "decks.yaml").write_text(
+        "Peru:\n  favorites: [Ahearts, JOKER]\nChile:\n  favorites: [FACES]\nCuba:\n  required: 5clubs\n",
+        encoding="utf-8")
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / "decks.yaml"),
+           "--frame", str(tmp_path / "frame.yaml"), "--fill", "--iterations", "5000",
+           "--max-jokers", "5", "--quiet", "--html", str(tmp_path / "o.html"),
+           "--save", str(tmp_path / "f.md")]
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert "no joker row" in run.stdout and "Jokers in row" not in run.stdout
+    assert "jokers" not in (tmp_path / "f.md").read_text(encoding="utf-8")
 
 
 def test_command_line_end_to_end(tmp_path):
