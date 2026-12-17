@@ -45,6 +45,8 @@ TAG_COLORS = {
 
 DECK_KEYS = {"favorites", "second_choices", "required", "missing", "avoid", "no_joker", "color"}
 EMPTY_CELLS = {"", "-", "~", "·", ".", "null"}
+FRAME_KEYS = {"ranks", "suits", "groups", "aliases"}
+RESERVED = {JOKER, BACK, "ANY"}
 
 
 # --------------------------------------------------------------------------- cards and decks
@@ -59,16 +61,47 @@ class Frame:
     def __init__(self, ranks, suits, groups=None, suit_aliases=None, rank_aliases=None):
         self.ranks = [str(r) for r in ranks]
         self.suits = [str(s) for s in suits]
-        self._suit_lookup = self._lookup(self.suits, suit_aliases)
-        self._rank_lookup = self._lookup(self.ranks, rank_aliases)
-        self.groups = {str(name).upper(): [self._rank_lookup[str(m).upper()] for m in members]
-                       for name, members in (groups or {}).items()}
+        self._suit_lookup = self._lookup("suit", self.suits, suit_aliases)
+        self._rank_lookup = self._lookup("rank", self.ranks, rank_aliases)
+        self.groups = {}
+        for name, members in (groups or {}).items():
+            name = str(name)
+            if re.search(r"\s", name) or name.upper() in RESERVED:
+                raise ValueError(f"invalid group name {name!r}")
+            unknown = [str(m) for m in members if str(m).upper() not in self._rank_lookup]
+            if unknown:
+                raise ValueError(f"group {name}: unknown ranks {', '.join(unknown)}")
+            self.groups[name.upper()] = [self._rank_lookup[str(m).upper()] for m in members]
+        self._check()
 
-    @staticmethod
-    def _lookup(labels, aliases):
+    def _lookup(self, kind, labels, aliases):
+        seen = set()
+        for label in labels:
+            if not label or re.search(r"\s", label):
+                raise ValueError(f"{kind} {label!r} must not be empty or contain spaces")
+            if label.upper() in RESERVED:
+                raise ValueError(f"{kind} {label!r} is a reserved word")
+            if label.upper() in seen:
+                raise ValueError(f"duplicate {kind} {label!r}")
+            seen.add(label.upper())
         table = {label.upper(): label for label in labels}
-        table.update({str(alias).upper(): label for alias, label in (aliases or {}).items()})
+        for alias, label in (aliases or {}).items():
+            if str(label) not in labels:
+                raise ValueError(f"alias {alias!r} points to an unknown {kind} {str(label)!r}")
+            table[str(alias).upper()] = str(label)
         return table
+
+    def _check(self):
+        if not self.ranks or not self.suits:
+            raise ValueError("a frame needs at least one rank and one suit")
+        cards = self.cards()
+        for card in cards:
+            parsed = self.parse_card(card)
+            if parsed != card:
+                raise ValueError(f"ambiguous labels: {card!r} would be read as {parsed!r}")
+        if len(set(cards)) != len(cards):
+            dup = next(c for c in cards if cards.count(c) > 1)
+            raise ValueError(f"ambiguous labels: {dup!r} can be built from two rank/suit pairs")
 
     @property
     def cols(self):
@@ -85,6 +118,21 @@ class Frame:
     @property
     def slot_count(self):
         return self.rows * self.cols
+
+    @property
+    def joker_target(self):
+        """Joker count to prefer when layouts tie (5 in the 13-column frame)."""
+        return round(self.cols * 5 / 13)
+
+    def joker_counts(self, low=None, high=None):
+        """Joker counts that sit symmetrically between the backs, within [low, high].
+
+        The default range is the middle half of the row (3 to 9 with 13 columns).
+        """
+        low = round(self.cols * 0.25) if low is None else low
+        high = round(self.cols * 0.75) if high is None else high
+        return [k for k in range(max(low, 0), min(high, self.cols) + 1)
+                if (self.cols - k) % 2 == 0]
 
     def cards(self):
         return [rank + suit for suit in self.suits for rank in self.ranks]
@@ -144,6 +192,21 @@ FRENCH = Frame(
     suit_aliases={"S": "♠", "H": "♥", "D": "♦", "C": "♣"},
     rank_aliases={"1": "A"},
 )
+
+
+def load_frame(path):
+    """Read a frame definition: ranks (columns), suits (rows), optional groups and aliases."""
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    unknown = set(data) - FRAME_KEYS
+    if unknown:
+        print(f"WARNING: {path}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
+    aliases = data.get("aliases") or {}
+    try:
+        return Frame(data.get("ranks") or [], data.get("suits") or [], data.get("groups"),
+                     aliases.get("suits"), aliases.get("ranks"))
+    except ValueError as err:
+        sys.exit(f"{path}: {err}")
 
 
 def parse_tags(value):
@@ -357,8 +420,9 @@ def load_current(path, decks, frame):
     cells = _read_table(text, path, frame)
     m = re.search(r"^\s*jokers\s*:\s*(\d+)", text, re.M)
     k = int(m.group(1)) if m else None
-    if k is not None and (k % 2 == 0 or not 1 <= k <= frame.cols):
-        sys.exit(f"{path}: 'jokers' must be an odd number between 1 and {frame.cols}.")
+    if k is not None and k not in frame.joker_counts(0, frame.cols):
+        sys.exit(f"{path}: 'jokers' must be a number up to {frame.cols} with the same parity as "
+                 f"the number of columns, so the backs are balanced on both sides.")
 
     by_lower = {name.lower(): name for name in decks}
     current, unknown = {}, set()
@@ -726,10 +790,9 @@ def solve_fill(decks, frame, k, K, max_copies, dup_penalty, iterations, seed, ve
     return total, slots, result, dups, info
 
 
-def search_layouts(decks, frame, solver, min_jokers, max_jokers, verbose=True, **kw):
-    """Try every odd joker count and return (objective, k, slots, result, dups, info) of the best."""
+def search_layouts(decks, frame, solver, ks, verbose=True, **kw):
+    """Try every joker count in ks and return (objective, k, slots, result, dups, info) of the best."""
     best = None
-    ks = [k for k in range(min_jokers, max_jokers + 1) if k % 2 == 1]
     t0 = time.time()
     for i, k in enumerate(ks, 1):
         t1 = time.time()
@@ -742,7 +805,7 @@ def search_layouts(decks, frame, solver, min_jokers, max_jokers, verbose=True, *
                 print("impossible (a deck does not fit).")
             continue
         total, slots, result, dups, info = out
-        key = (total, -abs(k - 5))  # ties: prefer jokers close to 5
+        key = (total, -abs(k - frame.joker_target))  # ties: prefer a typical joker count
         is_best = best is None or key > best[0]
         if is_best:
             best = (key, total, k, slots, result, dups, info)
@@ -757,17 +820,16 @@ def search_layouts(decks, frame, solver, min_jokers, max_jokers, verbose=True, *
 
 
 def _run_job(args):
-    decks, frame, fill, min_jokers, max_jokers, kw = args
+    decks, frame, fill, ks, kw = args
     solver = solve_fill if fill else solve_unique
-    return search_layouts(decks, frame, solver, min_jokers, max_jokers, verbose=False, **kw)
+    return search_layouts(decks, frame, solver, ks, verbose=False, **kw)
 
 
-def generate_proposals(decks, frame, fill, min_jokers, max_jokers, kw, count, seed, verbose=True):
+def generate_proposals(decks, frame, fill, ks, kw, count, seed, verbose=True):
     """Generate up to `count` distinct layouts, one per seed, in parallel."""
     if count == 1:
         solver = solve_fill if fill else solve_unique
-        return [search_layouts(decks, frame, solver, min_jokers, max_jokers, verbose=verbose,
-                               **dict(kw, seed=seed))]
+        return [search_layouts(decks, frame, solver, ks, verbose=verbose, **dict(kw, seed=seed))]
     proposals, seen = [], set()
     next_seed = seed
     for _ in range(3):  # a few rounds to replace duplicates
@@ -776,7 +838,7 @@ def generate_proposals(decks, frame, fill, min_jokers, max_jokers, kw, count, se
             break
         seeds = list(range(next_seed, next_seed + missing))
         next_seed += missing
-        jobs = [(decks, frame, fill, min_jokers, max_jokers, dict(kw, seed=s)) for s in seeds]
+        jobs = [(decks, frame, fill, ks, dict(kw, seed=s)) for s in seeds]
         t0 = time.time()
         results = []
         try:
@@ -978,6 +1040,7 @@ def build_parser():
     ap = argparse.ArgumentParser(
         description="Choose which card of each country's deck goes in each slot of a 13x5 frame.")
     ap.add_argument("decks", help="YAML file with the decks and your preferences")
+    ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
     ap.add_argument("--fill", action="store_true",
                     help="fill every slot, using extra cards of each deck as duplicates")
@@ -1002,8 +1065,10 @@ def build_parser():
     ap.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     ap.add_argument("--max-copies", type=int, default=None,
                     help="most cards of one deck in --fill (default: automatic)")
-    ap.add_argument("--min-jokers", type=int, default=3, help="fewest jokers to try (default: 3)")
-    ap.add_argument("--max-jokers", type=int, default=9, help="most jokers to try (default: 9)")
+    ap.add_argument("--min-jokers", type=int, default=None,
+                    help="fewest jokers to try (default: a quarter of the columns)")
+    ap.add_argument("--max-jokers", type=int, default=None,
+                    help="most jokers to try (default: three quarters of the columns)")
     ap.add_argument("--quiet", action="store_true", help="no progress messages")
     return ap
 
@@ -1011,7 +1076,10 @@ def build_parser():
 def main(argv=None):
     a = build_parser().parse_args(argv)
     print(f"Reading {a.decks}...")
-    frame = FRENCH
+    frame = load_frame(a.frame) if a.frame else FRENCH
+    if a.frame:
+        print(f"Frame {a.frame}: {len(frame.ranks)} ranks x {len(frame.suits)} suits "
+              f"({frame.cols} columns, {frame.rows} rows).")
     decks = load_decks(a.decks, frame)
     n, total_slots = len(decks), frame.slot_count
     if n > total_slots:
@@ -1035,12 +1103,15 @@ def main(argv=None):
     elif a.color_weight > 0:
         print("(No `color` fields in the YAML: tones are not balanced.)")
 
-    min_jokers, max_jokers = a.min_jokers, a.max_jokers
+    ks = frame.joker_counts(a.min_jokers, a.max_jokers)
+    if not ks:
+        sys.exit(f"No joker count fits: with {frame.cols} columns the count must have the same "
+                 "parity as the number of columns and lie between --min-jokers and --max-jokers.")
     current = {}
     if a.current:
         current, current_k = load_current(a.current, decks, frame)
         if current_k and not a.change_jokers:
-            min_jokers = max_jokers = current_k
+            ks = [current_k]
         hung = {name for name, _ in current.values()}
         new = [name for name in decks if name not in hung]
         pinned = sum(1 for _, p in current.values() if p)
@@ -1059,7 +1130,7 @@ def main(argv=None):
                       "only one can get it.")
             claimed[card] = name
 
-    proposals = generate_proposals(decks, frame, a.fill, min_jokers, max_jokers, kw,
+    proposals = generate_proposals(decks, frame, a.fill, ks, kw,
                                    max(1, a.proposals), a.seed, verbose=not a.quiet)
     proposals.sort(key=lambda p: p[0], reverse=True)
     if len(proposals) > 1:

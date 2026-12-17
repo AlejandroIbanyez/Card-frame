@@ -39,6 +39,23 @@ def solve(decks, fill=False, k=5, spread=20, color=4, iterations=40000, **extra)
     return cf.solve_unique(decks, FRAME, k, **kw)
 
 
+SPANISH = """
+ranks: [1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
+suits: [oros, copas, espadas, bastos]
+groups:
+  FACES: [10, 11, 12]
+  ACES: [1]
+aliases:
+  ranks: {sota: 10, caballo: 11, rey: 12}
+"""
+
+
+def spanish_frame(tmp_path, text=SPANISH):
+    path = tmp_path / "spanish.yaml"
+    path.write_text(text, encoding="utf-8")
+    return cf.load_frame(path)
+
+
 def slot_types(slots):
     return {(r, c): t for r, c, t in slots}
 
@@ -78,6 +95,95 @@ def test_unknown_yaml_keys_are_reported(tmp_path, capsys):
     f.write_text("Japan:\n  favourites: [A♠]\n", encoding="utf-8")
     cf.load_decks(f, FRAME)
     assert "unknown keys" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- custom frames
+
+def test_custom_frame_geometry_and_card_names(tmp_path):
+    frame = spanish_frame(tmp_path)
+    assert (frame.cols, frame.rows, frame.normal_slots) == (10, 5, 40)
+    assert frame.parse_card("7 oros") == "7oros"
+    assert frame.parse_card("REY de".replace(" de", "") + "copas") == "12copas"   # alias + any case
+    assert frame.parse_card("sota espadas") == "10espadas"
+    assert frame.expand_cards(["FACES"]) == {r + s for r in ("10", "11", "12") for s in frame.suits}
+    assert len(frame.expand_cards(["ANY"])) == 40
+    with pytest.raises(ValueError):
+        frame.parse_card("8oros")                    # no 8 in this deck
+
+
+@pytest.mark.parametrize("text, message", [
+    ("ranks: [A, A]\nsuits: [x]", "duplicate"),
+    ("ranks: [A]\nsuits: ['a b']", "spaces"),
+    ("ranks: [JOKER]\nsuits: [x]", "reserved"),
+    ("ranks: [A]\nsuits: []", "at least one"),
+    ("ranks: [A]\nsuits: [x]\naliases: {ranks: {one: Z}}", "unknown rank"),
+    ("ranks: [A, K]\nsuits: [x]\ngroups: {FACES: [Q]}", "unknown ranks"),
+    ("ranks: [1, 11]\nsuits: [1, 11]", "ambiguous"),
+])
+def test_invalid_frames_are_rejected(tmp_path, text, message):
+    path = tmp_path / "f.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit) as err:
+        cf.load_frame(path)
+    assert message in str(err.value)
+
+
+def test_joker_counts_follow_the_parity_of_the_columns(tmp_path):
+    assert cf.FRENCH.joker_counts() == [3, 5, 7, 9]
+    assert cf.FRENCH.joker_counts(1, 13) == [1, 3, 5, 7, 9, 11, 13]
+    frame = spanish_frame(tmp_path)
+    assert frame.joker_counts() == [2, 4, 6, 8]
+    assert frame.joker_counts(0, 10) == [0, 2, 4, 6, 8, 10]
+    assert frame.joker_counts(5, 5) == []
+
+
+@pytest.mark.parametrize("k", [2, 4, 8])
+def test_even_frames_have_symmetric_rows(tmp_path, k):
+    frame = spanish_frame(tmp_path)
+    last = [t for r, _, t in frame.build_slots(k) if r == frame.rows - 1]
+    assert len(last) == 10 and last.count(cf.JOKER) == k and last == last[::-1]
+
+
+@pytest.mark.parametrize("fill", [False, True])
+def test_solvers_work_on_a_custom_frame(tmp_path, fill):
+    frame = spanish_frame(tmp_path)
+    rng = random.Random(3)
+    decks = {}
+    for i in range(9):
+        picks = rng.sample(frame.cards() + [cf.JOKER, cf.BACK], 8)
+        decks[f"D{i}"] = {"favorites": set(picks[:5]), "second": set(picks[5:]), "required": None,
+                          "missing": set(), "avoid": set(), "tags": []}
+    K = cf.build_repulsion(decks, 20, 4)
+    kw = dict(K=K, iterations=20000, seed=0, verbose=False)
+    if fill:
+        out = cf.solve_fill(decks, frame, 4, max_copies=math.ceil(40 / 9) + 2, dup_penalty=5, **kw)
+    else:
+        out = cf.solve_unique(decks, frame, 4, **kw)
+    _, slots, result, _, _ = out
+    assert set(result.values()) == set(decks)
+    assert len(result) == (frame.slot_count if fill else 9)
+    assert {(r, c) for r, c, _ in slots} == {(r, c) for r in range(5) for c in range(10)}
+
+
+def test_saved_tables_roundtrip_on_a_custom_frame(tmp_path):
+    frame = spanish_frame(tmp_path)
+    decks = {"Spain": {"favorites": set(), "second": set(), "required": None, "missing": set(),
+                       "avoid": set(), "tags": []}}
+    result = {(0, 0): "Spain", (3, 9): "Spain", (4, 4): "Spain"}
+    for orientation in ("vertical", "horizontal"):
+        path = tmp_path / f"{orientation}.md"
+        cf.save_frame(path, frame, 4, result, orientation)
+        current, k = cf.load_current(path, decks, frame)
+        assert k == 4 and {pos: n for pos, (n, _) in current.items()} == result
+
+
+def test_jokers_line_is_validated_against_the_frame(tmp_path):
+    frame = spanish_frame(tmp_path)
+    path = tmp_path / "odd.md"
+    cf.save_frame(path, frame, 4, {}, "vertical")
+    path.write_text(path.read_text(encoding="utf-8").replace("jokers: 4", "jokers: 5"), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        cf.load_current(path, {}, frame)
 
 
 # --------------------------------------------------------------------------- missing and avoid
@@ -386,6 +492,24 @@ def test_current_frame_that_no_longer_fits_is_ignored():
 
 
 # --------------------------------------------------------------------------- command line
+
+def test_command_line_with_a_custom_frame(tmp_path):
+    (tmp_path / "frame.yaml").write_text(SPANISH, encoding="utf-8")
+    (tmp_path / "decks.yaml").write_text(
+        "Spain:\n  favorites: [7 oros, rey copas, JOKER]\nPeru:\n  favorites: [FACES]\n"
+        "Chile:\n  favorites: [ACES]\n  required: 3espadas\nCuba:\n  second_choices: [ANY]\n",
+        encoding="utf-8")
+    base = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / "decks.yaml"),
+            "--frame", str(tmp_path / "frame.yaml"), "--quiet", "--html", str(tmp_path / "o.html"),
+            "--iterations", "5000"]
+    run = subprocess.run(base + ["--fill", "--save", str(tmp_path / "f.md")], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert "Frame " in run.stdout and "Chile" in run.stdout
+    again = subprocess.run(base + ["--fill", "--current", str(tmp_path / "f.md")],
+                           capture_output=True, text=True)
+    assert again.returncode == 0, again.stderr + again.stdout
+    assert "Current frame: 50 cards hung" in again.stdout
+
 
 def test_command_line_end_to_end(tmp_path):
     out = tmp_path / "frame.html"
