@@ -1,0 +1,8 @@
+# A French deck with no row of jokers and backs: 13 columns x 4 rows.
+ranks: [A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K]
+suits: [♥, ♣, ♦, ♠]
+groups: {FACES: [J, Q, K], ACES: [A]}
+aliases:
+  suits: {H: ♥, C: ♣, D: ♦, S: ♠}
+  ranks: {"1": A}
+special_row: false

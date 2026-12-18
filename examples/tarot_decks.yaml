@@ -1,0 +1,21 @@
+# Tarot decks, for use with examples/frames/tarot-minor.yaml (no jokers or backs here):
+#   python card_frame.py examples/tarot_decks.yaml --frame examples/frames/tarot-minor.yaml --fill
+Marseille:
+  color: red
+  favorites: [Aswords, Kingwands, 10cups]
+  second_choices: [COURT]
+Rider-Waite:
+  color: [yellow, blue]
+  favorites: [3swords, Queencups, 9pentacles]
+  required: Awands
+Thoth:
+  color: dark
+  favorites: [COURT]
+  avoid: [2cups]
+Visconti:
+  color: [gold, red]
+  favorites: [ACES, 7swords]
+  missing: [4pentacles]
+Wirth:
+  color: green
+  favorites: [ANY]

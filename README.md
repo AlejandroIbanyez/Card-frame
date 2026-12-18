@@ -17,6 +17,8 @@ possible overall result for your preferences instead of a first-come, first-serv
 - Two levels of preference per deck (favorites and second choices), plus a card that is **required**.
 - Groups for decks where you don't care much: `ANY`, `FACES`, `ACES`.
 - A symmetric fifth row: backs on the sides, jokers in the middle. The number of jokers is chosen for you.
+- **Any frame**: other decks (Spanish 40-card, tarot...) and any number of rows and columns, with or without
+  the row of jokers and backs. See [Custom frames](#custom-frames).
 - **Fill mode**: when you own fewer decks than slots, fill the rest with duplicates, spread evenly.
   Cards of the same country are kept apart, and each deck gets at most one joker and one back.
 - **Color balance**: tag decks with their dominant color and similar tones are kept apart.
@@ -77,31 +79,70 @@ Japan:
 
 Cards are written `A♠`, `10♥`, `K♦`, `7♣`, or with letters (`AS`, `10H`, `KD`, `7C`; `S H D C` are spades, hearts,
 diamonds, clubs). `JOKER` and `BACK` are also valid. A card that is not in any list is neutral (0 points).
+These are the names of the default French frame; other frames define their own (see [Custom frames](#custom-frames)).
 
-The groups `ANY` (all 52 cards), `FACES` (J, Q, K) and `ACES` can be used inside `favorites` and
-`second_choices`. They never include the joker or the back. A deck with `favorites: [ANY]` becomes a wildcard
+The groups `ANY` (every card of the frame) and, in the default frame, `FACES` (J, Q, K) and `ACES` can be used inside
+`favorites`, `second_choices`, `missing` and `avoid`. They never include the joker or the back. A deck with `favorites: [ANY]` becomes a wildcard
 that fills whatever gaps the other decks leave.
 
 When a card appears in several lists, the first applicable rule wins: `missing`, then `required`, then `avoid`,
 then `favorites`, then `second_choices`. So `favorites: [FACES]` with `avoid: [K♠]` means "any face card except
 the king of spades".
 
-### The frame
+## Custom frames
 
-The frame is 13 columns by 5 rows: four rows of 13 (one suit per row, ace to king) and a fifth row
-of jokers (center) and card backs (sides). The order of the suits, top to bottom, is the `SUITS` list at the top of
-`card_frame.py`. Edit it to match your frame.
+By default the frame is a French deck: 13 columns (ace to king), one row per suit (hearts, clubs, diamonds,
+spades, top to bottom) and a last row of jokers (center) and card backs (sides). To use another deck or
+another shape, describe it in a small YAML file and pass it with `--frame`:
+
+```yaml
+ranks: [1, 2, 3, 4, 5, 6, 7, 10, 11, 12]     # one column per rank
+suits: [oros, copas, espadas, bastos]          # one row per suit, top to bottom
+groups:                                        # optional: named groups of ranks
+  FACES: [10, 11, 12]
+aliases:                                       # optional: other ways to write a rank or suit
+  ranks: {sota: 10, caballo: 11, rey: 12}
+special_row: true                              # optional: false = no row of jokers and backs
+```
+
+```
+python card_frame.py decks.yaml --frame examples/frames/spanish-40.yaml
+```
+
+- **Cards** are written rank followed by suit, case-insensitive and ignoring spaces: `7oros`, `rey copas`,
+  `10 espadas`. In the decks file, `JOKER` and `BACK` also work when the frame has the special row.
+- **Size**: any number of ranks and suits. The frame has one column per rank and one row per suit, plus the
+  special row unless `special_row: false`. Fill mode needs no more decks than the frame has normal slots.
+- **Jokers and backs**: the jokers sit in the middle of the last row with the same number of backs on each
+  side, so their count has the same parity as the number of columns (odd for 13 columns, even for 10). The
+  default search covers the middle half of the row; change it with `--min-jokers` and `--max-jokers`.
+- **Without the special row**, JOKER and BACK in a decks file are ignored with a warning, so one decks file can
+  be reused across frames. There is no joker count to search, and saved tables have no `Row N` column or `jokers:` line.
+- **Validation**: labels cannot be empty, contain spaces, repeat, or be `JOKER`, `BACK` or `ANY`; aliases and
+  groups must point at real ranks and suits; and two rank/suit pairs cannot give the same card name. Quote labels
+  that YAML would read as something else (`"no"`, `"on"`).
+- Saved tables (`--save`) and the `--current` reader use the frame's own labels in the headers, and the last row
+  is called `Row N`, with N the number of rows.
+
+Included frames, in `examples/frames/`:
+
+| File | Frame | Try it with |
+|---|---|---|
+| `french-13x5.yaml` | French deck plus jokers and backs: 13 columns, 5 rows (the default) | `examples/decks.yaml` |
+| `french-no-jokers.yaml` | French deck only: 13 columns, 4 rows | `examples/decks.yaml` |
+| `spanish-40.yaml` | Spanish deck plus jokers and backs: 10 columns, 5 rows | `examples/spanish_decks.yaml` |
+| `tarot-minor.yaml` | Tarot minor arcana: 14 columns, 4 rows | `examples/tarot_decks.yaml` |
 
 ## Modes
 
 **Default.** Every deck gets exactly one card; the slots that are left stay empty. The best layout is found
-with the Hungarian algorithm, so it is exactly optimal for your preferences. The script tries 3, 5, 7 and 9
-jokers in the fifth row and keeps the best (`--min-jokers` / `--max-jokers`).
+with the Hungarian algorithm, so it is exactly optimal for your preferences. In the default frame the script tries
+3, 5, 7 and 9 jokers in the fifth row and keeps the best (`--min-jokers` / `--max-jokers`).
 
 **`--fill`.** Every slot is filled. Each deck appears at least once with its best card, and the remaining
 slots are shared out as duplicates, as evenly as possible and favoring cards you like. `--dup-penalty` controls
 how strongly duplicates are spread out. A deck appears at most once as a joker and once as a back, unless there
-are too few decks to cover the fifth row (you need roughly seven or more).
+are too few decks to cover the last row (in the default frame you need roughly seven or more).
 
 ## Keeping what is already hung
 
@@ -143,6 +184,7 @@ a deck that has one favorite is not reported for lacking another.
 
 | Option | Default | Description |
 |---|---|---|
+| `--frame FILE` | French 13x5 | Frame definition (see [Custom frames](#custom-frames)). |
 | `--fill` | off | Fill every slot with duplicates. |
 | `-n`, `--proposals` | 1 | Number of distinct layouts to generate (all go in the same HTML). |
 | `--current FILE` | | Frame as it is hung now. |
@@ -154,7 +196,7 @@ a deck that has one favorite is not reported for lacking another.
 | `--color-weight` | 4 | Weight of keeping decks of the same color apart. 0 disables. |
 | `--dup-penalty` | 5 | Cost of each repeat of the same deck (fill mode). |
 | `--max-copies` | auto | Most cards of one deck in fill mode. |
-| `--min-jokers`, `--max-jokers` | 3, 9 | Odd joker counts to try. |
+| `--min-jokers`, `--max-jokers` | middle half of the row (3, 9) | Joker counts to try; they must have the parity of the number of columns. |
 | `--iterations` | 200000 | Annealing iterations for the position optimizer. |
 | `--seed` | 0 | Seed for repeatable results. |
 | `--html FILE` | frame.html | Where to write the HTML. |
@@ -174,8 +216,9 @@ a deck that has one favorite is not reported for lacking another.
 
 ## Limitations
 
-- Built for a 13x5 frame and 52-card decks (plus jokers and backs).
-- `--fill` needs between 1 and 52 decks.
+- The frame is a rectangle: one column per rank, one row per suit, plus at most one row of jokers and backs.
+  Irregular layouts (rows of different lengths, several special rows) are not supported.
+- `--fill` needs between 1 deck and as many decks as the frame has normal slots (52 in the default frame).
 - Preferences are per card and per deck; there is no model of how cards look next to each other beyond
   same-deck and same-color spacing.
 

@@ -1,0 +1,10 @@
+# The default frame, spelled out: a French deck (13 ranks x 4 suits) plus a row of
+# jokers (center) and card backs (sides). Columns are ranks; rows are suits, top to bottom.
+ranks: [A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K]
+suits: [♥, ♣, ♦, ♠]
+groups:                 # names you can use in `favorites`, `second_choices`, `missing`, `avoid`
+  FACES: [J, Q, K]
+  ACES: [A]
+aliases:                # other ways to write a suit or rank (case does not matter)
+  suits: {H: ♥, C: ♣, D: ♦, S: ♠}
+  ranks: {"1": A}

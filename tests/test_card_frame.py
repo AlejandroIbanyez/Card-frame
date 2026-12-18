@@ -258,7 +258,8 @@ def test_jokers_and_backs_in_the_decks_file_are_ignored_with_a_warning(tmp_path,
                  encoding="utf-8")
     decks = cf.load_decks(f, frame)
     assert decks["Peru"]["favorites"] == {"Aspades"} and decks["Peru"]["required"] is None
-    assert capsys.readouterr().out.count("no joker row") == 3   # favorites, required, missing
+    out = capsys.readouterr().out
+    assert out.count("no joker row") == 1 and "Peru" in out   # one warning per run
 
 
 # --------------------------------------------------------------------------- missing and avoid
@@ -567,6 +568,30 @@ def test_current_frame_that_no_longer_fits_is_ignored():
 
 
 # --------------------------------------------------------------------------- command line
+
+EXAMPLES = [
+    ("decks.yaml", None),
+    ("decks.yaml", "french-13x5"),
+    ("decks.yaml", "french-no-jokers"),
+    ("spanish_decks.yaml", "spanish-40"),
+    ("tarot_decks.yaml", "tarot-minor"),
+]
+
+
+@pytest.mark.parametrize("fill", [False, True])
+@pytest.mark.parametrize("decks, frame", EXAMPLES)
+def test_bundled_examples_run(tmp_path, decks, frame, fill):
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / decks),
+           "--quiet", "--iterations", "3000", "--html", str(tmp_path / "o.html")]
+    if frame:
+        cmd += ["--frame", str(ROOT / "examples" / "frames" / f"{frame}.yaml")]
+    if fill:
+        cmd.append("--fill")
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "o.html").exists()
+    assert "Empty slots: 0" in run.stdout or not fill
+
 
 def test_command_line_with_a_custom_frame(tmp_path):
     (tmp_path / "frame.yaml").write_text(SPANISH, encoding="utf-8")

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Choose which card of each country's deck goes in each slot of a 13x5 display frame.
+"""Choose which card of each country's deck goes in each slot of a display frame.
 
     python card_frame.py decks.yaml                      # one card per deck, extra slots stay empty
     python card_frame.py decks.yaml --fill -n 5          # fill every slot, 5 alternative layouts
     python card_frame.py decks.yaml --current frame.md   # keep what is already hung where possible
+    python card_frame.py decks.yaml --frame spanish.yaml # another deck or another frame shape
 
-The frame has four rows of 13 slots (one suit per row, ace to king) and a fifth row
-with jokers in the middle and card backs on the sides. See README.md for the details.
+By default the frame is a French deck: 13 columns (ace to king), one row per suit and a
+last row with jokers in the middle and card backs on the sides. `--frame` describes any
+other number of rows and columns, with or without that last row. See README.md.
 """
 import argparse
 import concurrent.futures
@@ -229,20 +231,20 @@ def parse_tags(value):
     return [str(t).strip().lower() for t in items if str(t).strip()]
 
 
-def _without_specials(frame, name, key, items):
-    """A frame without a joker row cannot hold JOKER or BACK: drop them with a warning."""
+def _without_specials(frame, name, items, ignored):
+    """A frame without a joker row cannot hold JOKER or BACK: drop them and remember the deck."""
     if frame.special_row or not items:
         return items
     kept = [x for x in items if str(x).strip().upper() not in (JOKER, BACK)]
     if len(kept) != len(items):
-        print(f"WARNING: {name}: JOKER/BACK in `{key}` ignored (this frame has no joker row).")
+        ignored.add(name)
     return kept
 
 
 def load_decks(path, frame):
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    decks = {}
+    decks, ignored = {}, set()
     for name, d in data.items():
         d = d or {}
         unknown = set(d) - DECK_KEYS
@@ -250,20 +252,20 @@ def load_decks(path, frame):
             print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(unknown))}")
         required = d.get("required")
         if required and not frame.special_row and str(required).strip().upper() in (JOKER, BACK):
-            print(f"WARNING: {name}: required {required} ignored (this frame has no joker row).")
+            ignored.add(str(name))
             required = None
         try:
             deck = {
                 "favorites": frame.expand_cards(
-                    _without_specials(frame, name, "favorites", d.get("favorites"))),
+                    _without_specials(frame, name, d.get("favorites"), ignored)),
                 "second": frame.expand_cards(
-                    _without_specials(frame, name, "second_choices", d.get("second_choices"))),
+                    _without_specials(frame, name, d.get("second_choices"), ignored)),
                 "required": frame.parse_card(required) if required else None,
                 "missing": frame.expand_cards(
-                    _without_specials(frame, name, "missing", d.get("missing")))
+                    _without_specials(frame, name, d.get("missing"), ignored))
                 | ({JOKER} if d.get("no_joker") else set()),
                 "avoid": frame.expand_cards(
-                    _without_specials(frame, name, "avoid", d.get("avoid"))),
+                    _without_specials(frame, name, d.get("avoid"), ignored)),
                 "tags": parse_tags(d.get("color")),
             }
         except ValueError as err:
@@ -274,6 +276,9 @@ def load_decks(path, frame):
         if deck["required"] in deck["missing"] | deck["avoid"]:
             print(f"WARNING: {name}: the required card {deck['required']} is also missing/avoided.")
         decks[str(name)] = deck
+    if ignored:
+        print("WARNING: JOKER/BACK ignored because this frame has no joker row, in: "
+              f"{', '.join(sorted(map(str, ignored)))}.")
     return decks
 
 
@@ -1080,7 +1085,7 @@ small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{ma
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        description="Choose which card of each country's deck goes in each slot of a 13x5 frame.")
+        description="Choose which card of each country's deck goes in each slot of a display frame.")
     ap.add_argument("decks", help="YAML file with the decks and your preferences")
     ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
