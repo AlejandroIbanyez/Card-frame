@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Choose which card of each country's deck goes in each slot of a 13x5 display frame.
+"""Choose which card of each country's deck goes in each slot of a display frame.
 
     python card_frame.py decks.yaml                      # one card per deck, extra slots stay empty
     python card_frame.py decks.yaml --fill -n 5          # fill every slot, 5 alternative layouts
     python card_frame.py decks.yaml --current frame.md   # keep what is already hung where possible
+    python card_frame.py decks.yaml --frame spanish.yaml # another deck or another frame shape
 
-The frame has four rows of 13 slots (one suit per row, ace to king) and a fifth row
-with jokers in the middle and card backs on the sides. See README.md for the details.
+By default the frame is a French deck: 13 columns (ace to king), one row per suit and a
+last row with jokers in the middle and card backs on the sides. `--frame` describes any
+other number of rows and columns, with or without that last row. See README.md.
 """
 import argparse
 import concurrent.futures
+import hashlib
 import html
 import math
 import os
@@ -22,11 +25,7 @@ import numpy as np
 import yaml
 from scipy.optimize import linear_sum_assignment
 
-RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
-SUITS = ["♥", "♣", "♦", "♠"]  # suit of each frame row, top to bottom; edit to match your frame
-SUIT_LETTERS = {"S": "♠", "H": "♥", "D": "♦", "C": "♣"}
 JOKER, BACK = "JOKER", "BACK"
-COLS, ROWS = 13, 5
 
 # Scores. A card's value for a deck is the highest one that applies.
 P_REQUIRED = 1000
@@ -39,12 +38,6 @@ P_FIRST = 10**5        # fill mode: makes sure every deck appears at least once
 P_EXTRA = 500          # fill mode: penalty for a second joker or back of the same deck
 P_PINNED = 10**4       # bonus for keeping a slot pinned with "!" in the current frame
 
-GROUPS = {
-    "ANY": [r + s for r in RANKS for s in SUITS],
-    "FACES": [r + s for r in ("J", "Q", "K") for s in SUITS],
-    "ACES": ["A" + s for s in SUITS],
-}
-
 TAG_COLORS = {
     "red": "#d9423a", "blue": "#2f6fd6", "green": "#2e9e4f", "yellow": "#e8c21a",
     "orange": "#f08a1c", "purple": "#8a4fc7", "violet": "#8a4fc7", "pink": "#ec7fb2",
@@ -55,30 +48,194 @@ TAG_COLORS = {
 
 DECK_KEYS = {"favorites", "second_choices", "required", "missing", "avoid", "no_joker", "color"}
 EMPTY_CELLS = {"", "-", "~", "·", ".", "null"}
+FRAME_KEYS = {"ranks", "suits", "groups", "aliases", "special_row"}
+RESERVED = {JOKER, BACK, "ANY"}
 
 
 # --------------------------------------------------------------------------- cards and decks
 
-def parse_card(raw):
-    """Normalize 'ah', '10H', 'K♠', 'joker'... to 'A♥', '10♥', 'K♠', 'JOKER'."""
-    s = str(raw).strip().upper().replace(" ", "")
-    if s in (JOKER, BACK):
-        return s
-    rank, suit = s[:-1], s[-1]
-    suit = SUIT_LETTERS.get(suit, suit)
-    rank = "A" if rank == "1" else rank
-    if rank not in RANKS or suit not in SUITS:
+class Frame:
+    """Geometry and vocabulary of a frame: which cards it holds and where they go.
+
+    One column per rank and one row per suit. Unless special_row is False, a last row
+    holds jokers (centered) and card backs (on the sides).
+    """
+
+    def __init__(self, ranks, suits, groups=None, suit_aliases=None, rank_aliases=None,
+                 special_row=True):
+        self.special_row = bool(special_row)
+        self.ranks = [str(r) for r in ranks]
+        self.suits = [str(s) for s in suits]
+        self._suit_lookup = self._lookup("suit", self.suits, suit_aliases)
+        self._rank_lookup = self._lookup("rank", self.ranks, rank_aliases)
+        self.groups = {}
+        for name, members in (groups or {}).items():
+            name = str(name)
+            if re.search(r"\s", name) or name.upper() in RESERVED:
+                raise ValueError(f"invalid group name {name!r}")
+            unknown = [str(m) for m in members if str(m).upper() not in self._rank_lookup]
+            if unknown:
+                raise ValueError(f"group {name}: unknown ranks {', '.join(unknown)}")
+            self.groups[name.upper()] = [self._rank_lookup[str(m).upper()] for m in members]
+        self._check()
+
+    def _lookup(self, kind, labels, aliases):
+        seen = set()
+        for label in labels:
+            if not label or re.search(r"\s", label):
+                raise ValueError(f"{kind} {label!r} must not be empty or contain spaces")
+            if label.upper() in RESERVED:
+                raise ValueError(f"{kind} {label!r} is a reserved word")
+            if label.upper() in seen:
+                raise ValueError(f"duplicate {kind} {label!r}")
+            seen.add(label.upper())
+        table = {label.upper(): label for label in labels}
+        for alias, label in (aliases or {}).items():
+            if str(label) not in labels:
+                raise ValueError(f"alias {alias!r} points to an unknown {kind} {str(label)!r}")
+            table[str(alias).upper()] = str(label)
+        return table
+
+    def _check(self):
+        if not self.ranks or not self.suits:
+            raise ValueError("a frame needs at least one rank and one suit")
+        cards = self.cards()
+        for card in cards:
+            parsed = self.parse_card(card)
+            if parsed != card:
+                raise ValueError(f"ambiguous labels: {card!r} would be read as {parsed!r}")
+        if len(set(cards)) != len(cards):
+            dup = next(c for c in cards if cards.count(c) > 1)
+            raise ValueError(f"ambiguous labels: {dup!r} can be built from two rank/suit pairs")
+
+    @property
+    def cols(self):
+        return len(self.ranks)
+
+    @property
+    def rows(self):
+        return len(self.suits) + (1 if self.special_row else 0)
+
+    @property
+    def normal_slots(self):
+        return len(self.ranks) * len(self.suits)
+
+    @property
+    def slot_count(self):
+        return self.rows * self.cols
+
+    @property
+    def joker_target(self):
+        """Joker count to prefer when layouts tie (5 in the 13-column frame)."""
+        return round(self.cols * 5 / 13)
+
+    def joker_counts(self, low=None, high=None):
+        """Joker counts that sit symmetrically between the backs, within [low, high].
+
+        The default range is the middle half of the row (3 to 9 with 13 columns).
+        Without a special row there is only one option: none.
+        """
+        if not self.special_row:
+            return [0]
+        low = round(self.cols * 0.25) if low is None else low
+        high = round(self.cols * 0.75) if high is None else high
+        return [k for k in range(max(low, 0), min(high, self.cols) + 1)
+                if (self.cols - k) % 2 == 0]
+
+    def cards(self):
+        return [rank + suit for suit in self.suits for rank in self.ranks]
+
+    def fingerprint(self):
+        """Short id of what a saved table depends on: the rank and suit labels and the special row.
+
+        The order does not matter, because tables are read by label.
+        """
+        key = "|".join([",".join(sorted(self.ranks)), ",".join(sorted(self.suits)),
+                        str(self.special_row)])
+        return hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+
+    def describe(self):
+        return (f"{self.cols} columns x {self.rows} rows; ranks {' '.join(self.ranks)}; "
+                f"suits {' '.join(self.suits)}{'; joker row' if self.special_row else ''}")
+
+    def col_of(self, label):
+        """Column of a rank label (or alias), or None."""
+        rank = self._rank_lookup.get(label.strip().upper())
+        return self.ranks.index(rank) if rank is not None else None
+
+    def row_of(self, label):
+        """Row of a suit label (or alias) or of the last row ('Row N'), or None."""
+        t = label.strip().upper()
+        if t in self._suit_lookup:
+            return self.suits.index(self._suit_lookup[t])
+        if self.special_row and re.fullmatch(rf"ROW\s*{self.rows}", t):
+            return self.rows - 1
+        return None
+
+    def parse_card(self, raw):
+        """Normalize 'ah', '10H', 'K♠', 'joker'... to 'A♥', '10♥', 'K♠', 'JOKER'."""
+        key = re.sub(r"\s+", "", str(raw)).upper()
+        if key in (JOKER, BACK):
+            if not self.special_row:
+                raise ValueError("this frame has no jokers or backs")
+            return key
+        for suit_key in sorted(self._suit_lookup, key=len, reverse=True):
+            if key.endswith(suit_key):
+                rank = self._rank_lookup.get(key[:-len(suit_key)])
+                if rank is not None:
+                    return rank + self._suit_lookup[suit_key]
         raise ValueError(f"Unrecognized card: {raw!r}")
-    return rank + suit
+
+    def expand_cards(self, items):
+        """Turn a list from the YAML into a set of cards, expanding ANY and the named groups."""
+        out = set()
+        for x in items or []:
+            key = str(x).strip().upper()
+            if key == "ANY":
+                out.update(self.cards())
+            elif key in self.groups:
+                out.update(r + s for r in self.groups[key] for s in self.suits)
+            else:
+                out.add(self.parse_card(x))
+        return out
+
+    def build_slots(self, k):
+        """All slots as (row, col, card type), with k jokers centered in the last row."""
+        slots = [(r, c, rank + suit)
+                 for r, suit in enumerate(self.suits) for c, rank in enumerate(self.ranks)]
+        if self.special_row:
+            side = (self.cols - k) // 2
+            slots += [(self.rows - 1, c, JOKER if side <= c < side + k else BACK)
+                      for c in range(self.cols)]
+        return slots
 
 
-def expand_cards(items):
-    """Turn a list from the YAML into a set of cards, expanding ANY / FACES / ACES."""
-    out = set()
-    for x in items or []:
-        key = str(x).strip().upper()
-        out.update(GROUPS[key] if key in GROUPS else [parse_card(x)])
-    return out
+# A French deck in a 13x5 frame. `suits` lists the suit of each row, top to bottom.
+FRENCH = Frame(
+    ranks=["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"],
+    suits=["♥", "♣", "♦", "♠"],
+    groups={"FACES": ["J", "Q", "K"], "ACES": ["A"]},
+    suit_aliases={"S": "♠", "H": "♥", "D": "♦", "C": "♣"},
+    rank_aliases={"1": "A"},
+)
+
+
+def load_frame(path):
+    """Read a frame definition: ranks (columns), suits (rows), optional groups and aliases."""
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    unknown = set(data) - FRAME_KEYS
+    if unknown:
+        print(f"WARNING: {path}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
+    aliases = data.get("aliases") or {}
+    special_row = data.get("special_row", True)
+    if not isinstance(special_row, bool):
+        sys.exit(f"{path}: special_row must be true or false.")
+    try:
+        return Frame(data.get("ranks") or [], data.get("suits") or [], data.get("groups"),
+                     aliases.get("suits"), aliases.get("ranks"), special_row)
+    except ValueError as err:
+        sys.exit(f"{path}: {err}")
 
 
 def parse_tags(value):
@@ -88,38 +245,54 @@ def parse_tags(value):
     return [str(t).strip().lower() for t in items if str(t).strip()]
 
 
-def build_slots(k):
-    """All slots as (row, col, card type), with k jokers centered in the last row."""
-    slots = [(r, c, rank + suit)
-             for r, suit in enumerate(SUITS) for c, rank in enumerate(RANKS)]
-    side = (COLS - k) // 2
-    slots += [(ROWS - 1, c, JOKER if side <= c < side + k else BACK) for c in range(COLS)]
-    return slots
+def _without_specials(frame, name, items, ignored):
+    """A frame without a joker row cannot hold JOKER or BACK: drop them and remember the deck."""
+    if frame.special_row or not items:
+        return items
+    kept = [x for x in items if str(x).strip().upper() not in (JOKER, BACK)]
+    if len(kept) != len(items):
+        ignored.add(name)
+    return kept
 
 
-def load_decks(path):
+def load_decks(path, frame):
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    decks = {}
+    decks, ignored = {}, set()
     for name, d in data.items():
         d = d or {}
         unknown = set(d) - DECK_KEYS
         if unknown:
             print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(unknown))}")
-        deck = {
-            "favorites": expand_cards(d.get("favorites")),
-            "second": expand_cards(d.get("second_choices")),
-            "required": parse_card(d["required"]) if d.get("required") else None,
-            "missing": expand_cards(d.get("missing")) | ({JOKER} if d.get("no_joker") else set()),
-            "avoid": expand_cards(d.get("avoid")),
-            "tags": parse_tags(d.get("color")),
-        }
+        required = d.get("required")
+        if required and not frame.special_row and str(required).strip().upper() in (JOKER, BACK):
+            ignored.add(str(name))
+            required = None
+        try:
+            deck = {
+                "favorites": frame.expand_cards(
+                    _without_specials(frame, name, d.get("favorites"), ignored)),
+                "second": frame.expand_cards(
+                    _without_specials(frame, name, d.get("second_choices"), ignored)),
+                "required": frame.parse_card(required) if required else None,
+                "missing": frame.expand_cards(
+                    _without_specials(frame, name, d.get("missing"), ignored))
+                | ({JOKER} if d.get("no_joker") else set()),
+                "avoid": frame.expand_cards(
+                    _without_specials(frame, name, d.get("avoid"), ignored)),
+                "tags": parse_tags(d.get("color")),
+            }
+        except ValueError as err:
+            sys.exit(f"{path}: deck '{name}': {err}")
         wanted = deck["favorites"] | deck["second"] | {deck["required"]}
         for card in sorted(wanted & deck["missing"] & {JOKER, BACK}):
             print(f"WARNING: {name} lists {card} but it is marked as missing.")
         if deck["required"] in deck["missing"] | deck["avoid"]:
             print(f"WARNING: {name}: the required card {deck['required']} is also missing/avoided.")
         decks[str(name)] = deck
+    if ignored:
+        print("WARNING: JOKER/BACK ignored because this frame has no joker row, in: "
+              f"{', '.join(sorted(map(str, ignored)))}.")
     return decks
 
 
@@ -221,24 +394,8 @@ def summary(result, decks, slots, spread, has_color, fill, current=None):
 
 # --------------------------------------------------------------------------- current frame
 
-def _row_of(label):
-    """Frame row for a table label: a suit ('♥', 'H') or 'Row 5'."""
-    t = label.strip().upper()
-    t = SUIT_LETTERS.get(t, t)
-    if t in SUITS:
-        return SUITS.index(t)
-    return ROWS - 1 if re.fullmatch(r"ROW\s*5", t) else None
-
-
-def _col_of(label):
-    """Frame column for a rank label (A, 2..10, J, Q, K)."""
-    t = label.strip().upper()
-    t = "A" if t == "1" else t
-    return RANKS.index(t) if t in RANKS else None
-
-
-def _read_table(text, path):
-    """Parse the Markdown-style table into cells[ROWS][COLS].
+def _read_table(text, path, frame):
+    """Parse the Markdown-style table into cells[rows][cols].
 
     Columns and rows are identified by their labels, not by position, so they can be
     reordered freely. Both orientations are accepted (one row per rank, or one per suit).
@@ -255,16 +412,17 @@ def _read_table(text, path):
     if len(table) < 2:
         sys.exit(f"{path}: no frame table found.")
     header, rows = table[0], table[1:]
-    cells = [[None] * COLS for _ in range(ROWS)]
-    expected = f"{' '.join(SUITS)} and 'Row 5'"
+    cells = [[None] * frame.cols for _ in range(frame.rows)]
+    expected = f"{' '.join(frame.suits)} and 'Row {frame.rows}'"
 
-    if any(_row_of(h) is not None for h in header[1:]):  # vertical: columns are suits
-        col_row = {j: _row_of(h) for j, h in enumerate(header[1:], 1) if _row_of(h) is not None}
-        if sorted(col_row.values()) != list(range(ROWS)):
+    if any(frame.row_of(h) is not None for h in header[1:]):  # vertical: columns are suits
+        col_row = {j: frame.row_of(h) for j, h in enumerate(header[1:], 1)
+                   if frame.row_of(h) is not None}
+        if sorted(col_row.values()) != list(range(frame.rows)):
             sys.exit(f"{path}: the header must have {expected}, once each.")
         seen = set()
         for row in rows:
-            c = _col_of(row[0])
+            c = frame.col_of(row[0])
             if c is None:  # e.g. the '(type)' line
                 continue
             if c in seen:
@@ -273,18 +431,19 @@ def _read_table(text, path):
             for j, r in col_row.items():
                 if j < len(row):
                     cells[r][c] = row[j]
-        if len(seen) != COLS:
-            missing = [RANKS[c] for c in range(COLS) if c not in seen]
+        if len(seen) != frame.cols:
+            missing = [frame.ranks[c] for c in range(frame.cols) if c not in seen]
             sys.exit(f"{path}: missing table rows: {', '.join(missing)}.")
         return cells
 
-    if any(_col_of(h) is not None for h in header[1:]):  # horizontal: columns are ranks
-        col_of = {j: _col_of(h) for j, h in enumerate(header[1:], 1) if _col_of(h) is not None}
-        if sorted(col_of.values()) != list(range(COLS)):
-            sys.exit(f"{path}: the header must have the ranks A, 2..10, J, Q, K, once each.")
+    if any(frame.col_of(h) is not None for h in header[1:]):  # horizontal: columns are ranks
+        col_of = {j: frame.col_of(h) for j, h in enumerate(header[1:], 1)
+                  if frame.col_of(h) is not None}
+        if sorted(col_of.values()) != list(range(frame.cols)):
+            sys.exit(f"{path}: the header must have the ranks {' '.join(frame.ranks)}, once each.")
         seen = set()
         for row in rows:
-            r = _row_of(row[0])
+            r = frame.row_of(row[0])
             if r is None:
                 continue
             if r in seen:
@@ -293,25 +452,40 @@ def _read_table(text, path):
             for j, c in col_of.items():
                 if j < len(row):
                     cells[r][c] = row[j]
-        if len(seen) != ROWS:
+        if len(seen) != frame.rows:
             sys.exit(f"{path}: missing table rows; expected {expected}.")
         return cells
 
-    sys.exit(f"{path}: unrecognized header (expected the suits {' '.join(SUITS)} or the ranks A..K).")
+    sys.exit(f"{path}: unrecognized header (expected the suits {' '.join(frame.suits)} "
+             f"or the ranks {' '.join(frame.ranks)}).")
 
 
-def load_current(path, decks):
+def check_frame_id(text, path, frame):
+    """A saved table only makes sense with the frame it was saved from."""
+    saved_id = re.search(r"^\s*frame-id\s*:\s*([0-9a-f]{8})\s*$", text, re.M)
+    if not saved_id or saved_id.group(1) == frame.fingerprint():
+        return
+    saved = re.search(r"^\s*frame\s*:\s*(.+?)\s*$", text, re.M)
+    sys.exit(f"{path} was saved with a different frame"
+             f"{f' ({saved.group(1)})' if saved else ''},\n"
+             f"but the frame in use is: {frame.describe()}.\n"
+             "Pass the --frame it was saved with. (Tables without a `frame-id` line are not checked.)")
+
+
+def load_current(path, decks, frame):
     """Read the frame as it is hung now.
 
     Returns ({(row, col): (deck, pinned)}, number of jokers or None).
     """
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    cells = _read_table(text, path)
+    check_frame_id(text, path, frame)
+    cells = _read_table(text, path, frame)
     m = re.search(r"^\s*jokers\s*:\s*(\d+)", text, re.M)
-    k = int(m.group(1)) if m else None
-    if k is not None and (k % 2 == 0 or not 1 <= k <= COLS):
-        sys.exit(f"{path}: 'jokers' must be an odd number between 1 and {COLS}.")
+    k = int(m.group(1)) if m and frame.special_row else None
+    if k is not None and k not in frame.joker_counts(0, frame.cols):
+        sys.exit(f"{path}: 'jokers' must be a number up to {frame.cols} with the same parity as "
+                 f"the number of columns, so the backs are balanced on both sides.")
 
     by_lower = {name.lower(): name for name in decks}
     current, unknown = {}, set()
@@ -334,23 +508,27 @@ def load_current(path, decks):
     return current, k
 
 
-def save_frame(path, k, result, orientation="vertical"):
+def save_frame(path, frame, k, result, orientation="vertical"):
     """Write the frame as an aligned, labeled table that --current can read back."""
-    side = (COLS - k) // 2
-    types = [JOKER if side <= c < side + k else BACK for c in range(COLS)]
+    side = (frame.cols - k) // 2
+    types = [JOKER if side <= c < side + k else BACK for c in range(frame.cols)]
+    last = frame.rows - 1
+    special = frame.special_row
 
     def cell(r, c):
         return result.get((r, c)) or "·"
 
     if orientation == "horizontal":
-        header = ["Suit"] + RANKS
-        rows = [[SUITS[r]] + [cell(r, c) for c in range(COLS)] for r in range(len(SUITS))]
-        rows.append(["Row 5"] + [cell(ROWS - 1, c) for c in range(COLS)])
-        rows.append(["(type)"] + types)
+        header = ["Suit"] + frame.ranks
+        rows = [[frame.suits[r]] + [cell(r, c) for c in range(frame.cols)]
+                for r in range(len(frame.suits))]
+        if special:
+            rows.append([f"Row {frame.rows}"] + [cell(last, c) for c in range(frame.cols)])
+            rows.append(["(type)"] + types)
     else:
-        header = ["Card"] + SUITS + ["Row 5", "(type)"]
-        rows = [[RANKS[c]] + [cell(r, c) for r in range(len(SUITS))] + [cell(ROWS - 1, c), types[c]]
-                for c in range(COLS)]
+        header = ["Card"] + frame.suits + ([f"Row {frame.rows}", "(type)"] if special else [])
+        rows = [[frame.ranks[c]] + [cell(r, c) for r in range(len(frame.suits))]
+                + ([cell(last, c), types[c]] if special else []) for c in range(frame.cols)]
     widths = [max(len(x) for x in col) for col in zip(header, *rows)]
 
     def line(cells):
@@ -361,8 +539,12 @@ def save_frame(path, k, result, orientation="vertical"):
              "Use it with:  python card_frame.py decks.yaml --current <this file>",
              "If what is hung differs, edit the names: · = empty slot; "
              "a trailing ! (Japan!) pins that slot.",
-             "", f"jokers: {k}", "",
-             line(header), separator] + [line(r) for r in rows]
+             "",
+             f"frame: {frame.describe()}",
+             f"frame-id: {frame.fingerprint()}"]
+    if special:
+        lines.append(f"jokers: {k}")
+    lines += ["", line(header), separator] + [line(r) for r in rows]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(f"Frame saved to {path}")
@@ -582,11 +764,12 @@ def refine(starts, P, slots, K, iterations, seed, verbose, t_start, penalty):
 #   result:     {(row, col): deck name}
 #   duplicates: set of (row, col) holding a deck's extra cards
 
-def solve_unique(decks, k, K, iterations, seed, verbose=True, current=None, move_cost=0.0, **_):
+def solve_unique(decks, frame, k, K, iterations, seed, verbose=True, current=None,
+                 move_cost=0.0, **_):
     """One card per deck: an exact assignment problem (Hungarian algorithm)."""
     names = list(decks)
     n = len(names)
-    slots = build_slots(k)
+    slots = frame.build_slots(k)
     S = len(slots)
     base = np.array([[card_score(decks[nm], t) for _, _, t in slots] for nm in names], dtype=float)
     base = np.where(base > P_IMPOSSIBLE / 2, base + keep_bonus(decks, slots, current, move_cost), base)
@@ -613,7 +796,7 @@ def solve_unique(decks, k, K, iterations, seed, verbose=True, current=None, move
     return total, slots, result, set(), info
 
 
-def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=True,
+def solve_fill(decks, frame, k, K, max_copies, dup_penalty, iterations, seed, verbose=True,
                current=None, move_cost=0.0, **_):
     """Fill every slot.
 
@@ -623,12 +806,13 @@ def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=T
     """
     names = list(decks)
     n = len(names)
-    slots = build_slots(k)
+    slots = frame.build_slots(k)
     S = len(slots)
     copies = []
     for i in range(n):
         copies += [(i, "N", j) for j in range(max_copies)]
-        copies += [(i, "J", 0), (i, "J", 1), (i, "B", 0), (i, "B", 1)]
+        if frame.special_row:
+            copies += [(i, "J", 0), (i, "J", 1), (i, "B", 0), (i, "B", 1)]
     B = keep_bonus(decks, slots, current, move_cost)
     value = np.full((S, len(copies)), float(P_IMPOSSIBLE))
     for si, (_, _, card) in enumerate(slots):
@@ -676,23 +860,23 @@ def solve_fill(decks, k, K, max_copies, dup_penalty, iterations, seed, verbose=T
     return total, slots, result, dups, info
 
 
-def search_layouts(decks, solver, min_jokers, max_jokers, verbose=True, **kw):
-    """Try every odd joker count and return (objective, k, slots, result, dups, info) of the best."""
+def search_layouts(decks, frame, solver, ks, verbose=True, **kw):
+    """Try every joker count in ks and return (objective, k, slots, result, dups, info) of the best."""
     best = None
-    ks = [k for k in range(min_jokers, max_jokers + 1) if k % 2 == 1]
     t0 = time.time()
     for i, k in enumerate(ks, 1):
         t1 = time.time()
         if verbose:
-            print(f"[{i}/{len(ks)}] Trying {k} jokers and {(COLS - k) // 2} backs on each side...",
-                  end=" ", flush=True)
-        out = solver(decks, k, verbose=verbose, **kw)
+            what = (f"Trying {k} jokers and {(frame.cols - k) // 2} backs on each side"
+                    if frame.special_row else "Laying out the frame")
+            print(f"[{i}/{len(ks)}] {what}...", end=" ", flush=True)
+        out = solver(decks, frame, k, verbose=verbose, **kw)
         if out is None:
             if verbose:
                 print("impossible (a deck does not fit).")
             continue
         total, slots, result, dups, info = out
-        key = (total, -abs(k - 5))  # ties: prefer jokers close to 5
+        key = (total, -abs(k - frame.joker_target))  # ties: prefer a typical joker count
         is_best = best is None or key > best[0]
         if is_best:
             best = (key, total, k, slots, result, dups, info)
@@ -702,22 +886,22 @@ def search_layouts(decks, solver, min_jokers, max_jokers, verbose=True, **kw):
     if best is None:
         sys.exit("No layout fits all the decks with these parameters.")
     if verbose:
-        print(f"Done in {time.time() - t0:.1f}s. Best option: {best[2]} jokers.")
+        print(f"Done in {time.time() - t0:.1f}s."
+              + (f" Best option: {best[2]} jokers." if frame.special_row else ""))
     return best[1:]
 
 
 def _run_job(args):
-    decks, fill, min_jokers, max_jokers, kw = args
+    decks, frame, fill, ks, kw = args
     solver = solve_fill if fill else solve_unique
-    return search_layouts(decks, solver, min_jokers, max_jokers, verbose=False, **kw)
+    return search_layouts(decks, frame, solver, ks, verbose=False, **kw)
 
 
-def generate_proposals(decks, fill, min_jokers, max_jokers, kw, count, seed, verbose=True):
+def generate_proposals(decks, frame, fill, ks, kw, count, seed, verbose=True):
     """Generate up to `count` distinct layouts, one per seed, in parallel."""
     if count == 1:
         solver = solve_fill if fill else solve_unique
-        return [search_layouts(decks, solver, min_jokers, max_jokers, verbose=verbose,
-                               **dict(kw, seed=seed))]
+        return [search_layouts(decks, frame, solver, ks, verbose=verbose, **dict(kw, seed=seed))]
     proposals, seen = [], set()
     next_seed = seed
     for _ in range(3):  # a few rounds to replace duplicates
@@ -726,7 +910,7 @@ def generate_proposals(decks, fill, min_jokers, max_jokers, kw, count, seed, ver
             break
         seeds = list(range(next_seed, next_seed + missing))
         next_seed += missing
-        jobs = [(decks, fill, min_jokers, max_jokers, dict(kw, seed=s)) for s in seeds]
+        jobs = [(decks, frame, fill, ks, dict(kw, seed=s)) for s in seeds]
         t0 = time.time()
         results = []
         try:
@@ -803,13 +987,16 @@ def explain_misses(slots, result, dups, decks):
     return lines
 
 
-def print_report(k, slots, result, dups, decks, current=None):
+def print_report(frame, k, slots, result, dups, decks, current=None):
     card_at = {(r, c): t for r, c, t in slots}
-    print(f"\nJokers in row 5: {k} ({(COLS - k) // 2} backs on each side)\n")
-    width = 11
-    for r in range(ROWS):
+    if frame.special_row:
+        print(f"\nJokers in row {frame.rows}: {k} ({(frame.cols - k) // 2} backs on each side)\n")
+    else:
+        print()
+    width = min(12, 150 // frame.cols)
+    for r in range(frame.rows):
         line = []
-        for c in range(COLS):
+        for c in range(frame.cols):
             name = result.get((r, c))
             if name and (r, c) in dups:
                 text = name[:width - 2] + "*"
@@ -850,11 +1037,11 @@ def tag_css(tag):
     return f"hsl({hue},60%,50%)"
 
 
-def grid_html(slots, result, dups, decks, current=None):
+def grid_html(frame, slots, result, dups, decks, current=None):
     card_at = {(r, c): t for r, c, t in slots}
     cells = []
-    for r in range(ROWS):
-        for c in range(COLS):
+    for r in range(frame.rows):
+        for c in range(frame.cols):
             card = card_at[(r, c)]
             name = result.get((r, c))
             before = current.get((r, c), (None,))[0] if current else None
@@ -882,7 +1069,7 @@ def grid_html(slots, result, dups, decks, current=None):
     return f'<div class="g">{"".join(cells)}</div>'
 
 
-def write_html(path, proposals, decks, current=None):
+def write_html(path, frame, proposals, decks, current=None):
     legend = "".join(f'<span style="background:{v};padding:2px 8px;margin-right:6px">{k}</span>'
                      for k, v in CATEGORY_COLORS.items())
     if any(p[4] for p in proposals):
@@ -901,14 +1088,15 @@ def write_html(path, proposals, decks, current=None):
     sections = []
     for i, (objective, k, slots, result, dups, info) in enumerate(proposals, 1):
         best = " (best score)" if i == 1 and len(proposals) > 1 else ""
+        jokers = f" &mdash; {k} jokers in row {frame.rows}" if frame.special_row else ""
         sections.append(
-            f"<h2>Proposal {i}{best} &mdash; {k} jokers in row 5</h2>"
+            f"<h2>Proposal {i}{best}{jokers}</h2>"
             f'<p class="m">score {objective:.0f}{html.escape(info)}</p>'
-            + grid_html(slots, result, dups, decks, current))
+            + grid_html(frame, slots, result, dups, decks, current))
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Card frame</title>
 <style>
 body{{font-family:sans-serif;margin:20px}}
-.g{{display:grid;grid-template-columns:repeat({COLS},1fr);gap:4px;max-width:1300px}}
+.g{{display:grid;grid-template-columns:repeat({frame.cols},1fr);gap:4px;max-width:1300px}}
 .c{{min-height:60px;padding:4px;font-size:12px;display:flex;flex-direction:column;
 justify-content:space-between;border-radius:4px;box-sizing:border-box}}
 small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{margin:28px 0 4px}}
@@ -926,8 +1114,9 @@ small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{ma
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        description="Choose which card of each country's deck goes in each slot of a 13x5 frame.")
+        description="Choose which card of each country's deck goes in each slot of a display frame.")
     ap.add_argument("decks", help="YAML file with the decks and your preferences")
+    ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
     ap.add_argument("--fill", action="store_true",
                     help="fill every slot, using extra cards of each deck as duplicates")
@@ -952,28 +1141,47 @@ def build_parser():
     ap.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     ap.add_argument("--max-copies", type=int, default=None,
                     help="most cards of one deck in --fill (default: automatic)")
-    ap.add_argument("--min-jokers", type=int, default=3, help="fewest jokers to try (default: 3)")
-    ap.add_argument("--max-jokers", type=int, default=9, help="most jokers to try (default: 9)")
+    ap.add_argument("--min-jokers", type=int, default=None,
+                    help="fewest jokers to try (default: a quarter of the columns)")
+    ap.add_argument("--max-jokers", type=int, default=None,
+                    help="most jokers to try (default: three quarters of the columns)")
     ap.add_argument("--quiet", action="store_true", help="no progress messages")
     return ap
 
 
+def use_utf8_output():
+    """Card symbols crash print() when stdout is redirected under a legacy code page (Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        if (getattr(stream, "encoding", None) or "").lower().replace("-", "") != "utf8":
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError):
+                pass
+
+
 def main(argv=None):
+    use_utf8_output()
     a = build_parser().parse_args(argv)
     print(f"Reading {a.decks}...")
-    decks = load_decks(a.decks)
-    n, total_slots = len(decks), ROWS * COLS
+    frame = load_frame(a.frame) if a.frame else FRENCH
+    if a.frame:
+        print(f"Frame {a.frame}: {len(frame.ranks)} ranks x {len(frame.suits)} suits "
+              f"({frame.cols} columns, {frame.rows} rows"
+              f"{'' if frame.special_row else ', no joker row'}).")
+    decks = load_decks(a.decks, frame)
+    n, total_slots = len(decks), frame.slot_count
     if n > total_slots:
         sys.exit(f"There are {n} decks and only {total_slots} slots.")
     with_color = sum(1 for d in decks.values() if d["tags"])
     kw = dict(K=build_repulsion(decks, a.spread, a.color_weight), iterations=a.iterations)
 
     if a.fill:
-        if n > 52:
-            sys.exit("Fill mode needs at most 52 decks (almost no slot is left to fill otherwise).")
+        if n > frame.normal_slots:
+            sys.exit(f"Fill mode needs at most {frame.normal_slots} decks "
+                     "(almost no slot is left to fill otherwise).")
         print(f"{n} decks loaded. Fill mode: the other {total_slots - n} slots get duplicates.")
-        max_copies = a.max_copies or math.ceil(52 / n) + 2
-        if n * max_copies < 52:
+        max_copies = a.max_copies or math.ceil(frame.normal_slots / n) + 2
+        if n * max_copies < frame.normal_slots:
             sys.exit("--max-copies is too low to fill the frame.")
         kw.update(max_copies=max_copies, dup_penalty=a.dup_penalty)
     else:
@@ -983,12 +1191,17 @@ def main(argv=None):
     elif a.color_weight > 0:
         print("(No `color` fields in the YAML: tones are not balanced.)")
 
-    min_jokers, max_jokers = a.min_jokers, a.max_jokers
+    ks = frame.joker_counts(a.min_jokers, a.max_jokers)
+    if not frame.special_row and (a.min_jokers is not None or a.max_jokers is not None):
+        print("(--min-jokers / --max-jokers ignored: this frame has no joker row.)")
+    if not ks:
+        sys.exit(f"No joker count fits: with {frame.cols} columns the count must have the same "
+                 "parity as the number of columns and lie between --min-jokers and --max-jokers.")
     current = {}
     if a.current:
-        current, current_k = load_current(a.current, decks)
+        current, current_k = load_current(a.current, decks, frame)
         if current_k and not a.change_jokers:
-            min_jokers = max_jokers = current_k
+            ks = [current_k]
         hung = {name for name, _ in current.values()}
         new = [name for name in decks if name not in hung]
         pinned = sum(1 for _, p in current.values() if p)
@@ -1007,22 +1220,22 @@ def main(argv=None):
                       "only one can get it.")
             claimed[card] = name
 
-    proposals = generate_proposals(decks, a.fill, min_jokers, max_jokers, kw,
+    proposals = generate_proposals(decks, frame, a.fill, ks, kw,
                                    max(1, a.proposals), a.seed, verbose=not a.quiet)
     proposals.sort(key=lambda p: p[0], reverse=True)
     if len(proposals) > 1:
         print("\nProposals (best score first):")
         for i, (objective, k, _, _, _, info) in enumerate(proposals, 1):
-            print(f"  {i}. score {objective:.0f}, {k} jokers{info}")
+            print(f"  {i}. score {objective:.0f}{f', {k} jokers' if frame.special_row else ''}{info}")
         print("\nDetails of proposal 1:")
     _, k, slots, result, dups, _ = proposals[0]
-    print_report(k, slots, result, dups, decks, current or None)
-    write_html(a.html, proposals, decks, current or None)
+    print_report(frame, k, slots, result, dups, decks, current or None)
+    write_html(a.html, frame, proposals, decks, current or None)
     if a.save:
         base, ext = os.path.splitext(a.save)
         for i, (_, kk, _, res, _, _) in enumerate(proposals, 1):
             path = a.save if len(proposals) == 1 else f"{base}_{i}{ext or '.md'}"
-            save_frame(path, kk, res, a.orientation)
+            save_frame(path, frame, kk, res, a.orientation)
 
 
 if __name__ == "__main__":

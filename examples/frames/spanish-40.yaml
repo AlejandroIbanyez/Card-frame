@@ -1,0 +1,10 @@
+# A Spanish 40-card deck: 10 columns, 4 suit rows, plus a row of jokers and backs.
+# With an even number of columns the joker count is even too (2, 4, 6 or 8).
+# Cards are written rank + suit: 7oros, 12copas, rey bastos, sota espadas...
+ranks: [1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
+suits: [oros, copas, espadas, bastos]
+groups:
+  FACES: [10, 11, 12]
+  ACES: [1]
+aliases:
+  ranks: {sota: 10, caballo: 11, rey: 12, as: 1}

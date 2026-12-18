@@ -1,0 +1,26 @@
+# Decks of Spanish-suited cards, for use with examples/frames/spanish-40.yaml:
+#   python card_frame.py examples/spanish_decks.yaml --frame examples/frames/spanish-40.yaml --fill
+Spain:
+  color: red
+  favorites: [1oros, 7oros, rey copas, JOKER]
+  second_choices: [sota bastos, 3espadas]
+  required: 1espadas
+Mexico:
+  color: [green, red]
+  favorites: [FACES]
+  second_choices: [ACES]
+Argentina:
+  color: blue
+  favorites: [7copas, 12bastos, BACK]
+  second_choices: [ANY]
+Philippines:
+  color: [gold, red]
+  favorites: [caballo oros, 4copas]
+  missing: [5bastos]
+Italy:
+  color: green
+  favorites: [ACES]
+  avoid: [12oros]
+Portugal:
+  color: dark
+  favorites: [ANY]
