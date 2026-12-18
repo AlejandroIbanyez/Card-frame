@@ -189,6 +189,49 @@ def test_saved_tables_roundtrip_on_a_custom_frame(tmp_path):
         assert k == 4 and {pos: n for pos, (n, _) in current.items()} == result
 
 
+def saved(tmp_path, frame, name="t.md"):
+    path = tmp_path / name
+    cf.save_frame(path, frame, 4 if frame.cols == 10 else 5, {}, "vertical")
+    return path
+
+
+def test_saved_table_records_which_frame_it_belongs_to(tmp_path):
+    path = saved(tmp_path, cf.FRENCH)
+    text = path.read_text(encoding="utf-8")
+    assert f"frame-id: {cf.FRENCH.fingerprint()}" in text
+    assert "frame: 13 columns x 5 rows; ranks A 2 3" in text
+    cf.load_current(path, {}, cf.FRENCH)          # same frame: fine
+
+
+def test_a_table_is_rejected_with_a_different_frame(tmp_path, capsys):
+    path = saved(tmp_path, cf.FRENCH)
+    for other in (spanish_frame(tmp_path), plain_frame(tmp_path)):
+        with pytest.raises(SystemExit) as err:
+            cf.load_current(path, {}, other)
+        message = str(err.value)
+        assert "different frame" in message and "13 columns x 5 rows" in message
+        assert other.describe() in message and "--frame" in message
+
+
+def test_the_frame_id_ignores_label_order_but_not_the_labels(tmp_path):
+    frame = spanish_frame(tmp_path)
+    reordered = spanish_frame(tmp_path, SPANISH.replace("[oros, copas, espadas, bastos]",
+                                                        "[bastos, espadas, copas, oros]"))
+    assert reordered.fingerprint() == frame.fingerprint()
+    cf.load_current(saved(tmp_path, frame), {}, reordered)
+    renamed = spanish_frame(tmp_path, SPANISH.replace("bastos", "garrotes"))
+    assert renamed.fingerprint() != frame.fingerprint()
+    assert plain_frame(tmp_path).fingerprint() != cf.FRENCH.fingerprint()   # no special row
+
+
+def test_tables_without_a_frame_id_are_not_checked(tmp_path):
+    path = saved(tmp_path, cf.FRENCH)
+    text = "\n".join(ln for ln in path.read_text(encoding="utf-8").splitlines()
+                     if not ln.startswith(("frame:", "frame-id:")))
+    path.write_text(text + "\n", encoding="utf-8")
+    cf.load_current(path, {}, cf.FRENCH)          # tables saved by older versions keep working
+
+
 def test_jokers_line_is_validated_against_the_frame(tmp_path):
     frame = spanish_frame(tmp_path)
     path = tmp_path / "odd.md"
@@ -591,6 +634,18 @@ def test_bundled_examples_run(tmp_path, decks, frame, fill):
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "o.html").exists()
     assert "Empty slots: 0" in run.stdout or not fill
+
+
+def test_command_line_refuses_a_current_table_from_another_frame(tmp_path):
+    out = tmp_path / "french.md"
+    base = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
+            "--quiet", "--iterations", "2000", "--html", str(tmp_path / "o.html")]
+    assert subprocess.run(base + ["--save", str(out)], capture_output=True).returncode == 0
+    wrong = subprocess.run(base + ["--frame", str(ROOT / "examples" / "frames" / "french-no-jokers.yaml"),
+                                   "--current", str(out)], capture_output=True, text=True)
+    assert wrong.returncode != 0 and "different frame" in (wrong.stdout + wrong.stderr)
+    right = subprocess.run(base + ["--current", str(out)], capture_output=True, text=True)
+    assert right.returncode == 0, right.stderr
 
 
 def test_command_line_with_a_custom_frame(tmp_path):

@@ -12,6 +12,7 @@ other number of rows and columns, with or without that last row. See README.md.
 """
 import argparse
 import concurrent.futures
+import hashlib
 import html
 import math
 import os
@@ -143,6 +144,19 @@ class Frame:
 
     def cards(self):
         return [rank + suit for suit in self.suits for rank in self.ranks]
+
+    def fingerprint(self):
+        """Short id of what a saved table depends on: the rank and suit labels and the special row.
+
+        The order does not matter, because tables are read by label.
+        """
+        key = "|".join([",".join(sorted(self.ranks)), ",".join(sorted(self.suits)),
+                        str(self.special_row)])
+        return hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+
+    def describe(self):
+        return (f"{self.cols} columns x {self.rows} rows; ranks {' '.join(self.ranks)}; "
+                f"suits {' '.join(self.suits)}{'; joker row' if self.special_row else ''}")
 
     def col_of(self, label):
         """Column of a rank label (or alias), or None."""
@@ -446,6 +460,18 @@ def _read_table(text, path, frame):
              f"or the ranks {' '.join(frame.ranks)}).")
 
 
+def check_frame_id(text, path, frame):
+    """A saved table only makes sense with the frame it was saved from."""
+    saved_id = re.search(r"^\s*frame-id\s*:\s*([0-9a-f]{8})\s*$", text, re.M)
+    if not saved_id or saved_id.group(1) == frame.fingerprint():
+        return
+    saved = re.search(r"^\s*frame\s*:\s*(.+?)\s*$", text, re.M)
+    sys.exit(f"{path} was saved with a different frame"
+             f"{f' ({saved.group(1)})' if saved else ''},\n"
+             f"but the frame in use is: {frame.describe()}.\n"
+             "Pass the --frame it was saved with. (Tables without a `frame-id` line are not checked.)")
+
+
 def load_current(path, decks, frame):
     """Read the frame as it is hung now.
 
@@ -453,6 +479,7 @@ def load_current(path, decks, frame):
     """
     with open(path, encoding="utf-8") as f:
         text = f.read()
+    check_frame_id(text, path, frame)
     cells = _read_table(text, path, frame)
     m = re.search(r"^\s*jokers\s*:\s*(\d+)", text, re.M)
     k = int(m.group(1)) if m and frame.special_row else None
@@ -512,10 +539,12 @@ def save_frame(path, frame, k, result, orientation="vertical"):
              "Use it with:  python card_frame.py decks.yaml --current <this file>",
              "If what is hung differs, edit the names: · = empty slot; "
              "a trailing ! (Japan!) pins that slot.",
-             ""]
+             "",
+             f"frame: {frame.describe()}",
+             f"frame-id: {frame.fingerprint()}"]
     if special:
-        lines += [f"jokers: {k}", ""]
-    lines += [line(header), separator] + [line(r) for r in rows]
+        lines.append(f"jokers: {k}")
+    lines += ["", line(header), separator] + [line(r) for r in rows]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(f"Frame saved to {path}")

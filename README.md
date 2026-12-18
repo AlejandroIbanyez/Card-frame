@@ -123,6 +123,9 @@ python card_frame.py decks.yaml --frame examples/frames/spanish-40.yaml
   that YAML would read as something else (`"no"`, `"on"`).
 - Saved tables (`--save`) and the `--current` reader use the frame's own labels in the headers, and the last row
   is called `Row N`, with N the number of rows.
+- A saved table records which frame it came from (`frame-id`, a short fingerprint of the rank and suit labels
+  and of the special row; their order does not matter). `--current` refuses a table saved with a different
+  frame and tells you which one to pass with `--frame`. Tables saved by earlier versions have no id and are not checked.
 
 Included frames, in `examples/frames/`:
 
