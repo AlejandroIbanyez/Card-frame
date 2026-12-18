@@ -12,8 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.9", "3.11", "3.13"]
+        # Pinned: "ubuntu-latest" moved to 26.04, which has no Python 3.9 build for setup-python.
+        os: [ubuntu-24.04]
+        python-version: ["3.9", "3.11", "3.13", "3.14"]
         include:
           # One Windows run: the script prints suit symbols and starts worker
           # processes differently there (encoding, "spawn").
