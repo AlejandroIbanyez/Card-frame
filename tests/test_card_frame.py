@@ -1,4 +1,5 @@
 import math
+import os
 import random
 import subprocess
 import sys
@@ -679,6 +680,16 @@ def test_command_line_without_joker_row(tmp_path):
     assert run.returncode == 0, run.stderr
     assert "no joker row" in run.stdout and "Jokers in row" not in run.stdout
     assert "jokers" not in (tmp_path / "f.md").read_text(encoding="utf-8")
+
+
+def test_output_survives_a_legacy_code_page(tmp_path):
+    """Redirected stdout on Windows defaults to cp1252, which cannot encode the suit symbols."""
+    env = dict(os.environ, PYTHONIOENCODING="cp1252")
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
+           "--quiet", "--iterations", "2000", "--html", str(tmp_path / "o.html")]
+    run = subprocess.run(cmd, capture_output=True, env=env)
+    assert run.returncode == 0, run.stderr.decode("utf-8", "replace")[-300:]
+    assert "♠".encode("utf-8") in run.stdout
 
 
 def test_command_line_end_to_end(tmp_path):

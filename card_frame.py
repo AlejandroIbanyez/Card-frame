@@ -1149,7 +1149,18 @@ def build_parser():
     return ap
 
 
+def use_utf8_output():
+    """Card symbols crash print() when stdout is redirected under a legacy code page (Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        if (getattr(stream, "encoding", None) or "").lower().replace("-", "") != "utf8":
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError):
+                pass
+
+
 def main(argv=None):
+    use_utf8_output()
     a = build_parser().parse_args(argv)
     print(f"Reading {a.decks}...")
     frame = load_frame(a.frame) if a.frame else FRENCH
