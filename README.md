@@ -1,5 +1,7 @@
 # card-frame
 
+[![tests](https://github.com/AlejandroIbanyez/Card-frame/actions/workflows/tests.yml/badge.svg)](https://github.com/AlejandroIbanyez/Card-frame/actions/workflows/tests.yml)
+
 I collect a deck of playing cards from every country I visit and display one card from each in a
 wall frame, laid out as a full 52-card deck plus a fifth row of jokers and card backs. Deciding which
 card of which deck goes where, while keeping each deck's favorites and never using a slot twice, gets
