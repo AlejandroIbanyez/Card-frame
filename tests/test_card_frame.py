@@ -631,7 +631,7 @@ def test_bundled_examples_run(tmp_path, decks, frame, fill):
         cmd += ["--frame", str(ROOT / "examples" / "frames" / f"{frame}.yaml")]
     if fill:
         cmd.append("--fill")
-    run = subprocess.run(cmd, capture_output=True, text=True)
+    run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "o.html").exists()
     assert "Empty slots: 0" in run.stdout or not fill
@@ -643,9 +643,9 @@ def test_command_line_refuses_a_current_table_from_another_frame(tmp_path):
             "--quiet", "--iterations", "2000", "--html", str(tmp_path / "o.html")]
     assert subprocess.run(base + ["--save", str(out)], capture_output=True).returncode == 0
     wrong = subprocess.run(base + ["--frame", str(ROOT / "examples" / "frames" / "french-no-jokers.yaml"),
-                                   "--current", str(out)], capture_output=True, text=True)
+                                   "--current", str(out)], capture_output=True, encoding="utf-8", errors="replace")
     assert wrong.returncode != 0 and "different frame" in (wrong.stdout + wrong.stderr)
-    right = subprocess.run(base + ["--current", str(out)], capture_output=True, text=True)
+    right = subprocess.run(base + ["--current", str(out)], capture_output=True, encoding="utf-8", errors="replace")
     assert right.returncode == 0, right.stderr
 
 
@@ -658,11 +658,11 @@ def test_command_line_with_a_custom_frame(tmp_path):
     base = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / "decks.yaml"),
             "--frame", str(tmp_path / "frame.yaml"), "--quiet", "--html", str(tmp_path / "o.html"),
             "--iterations", "5000"]
-    run = subprocess.run(base + ["--fill", "--save", str(tmp_path / "f.md")], capture_output=True, text=True)
+    run = subprocess.run(base + ["--fill", "--save", str(tmp_path / "f.md")], capture_output=True, encoding="utf-8", errors="replace")
     assert run.returncode == 0, run.stderr
     assert "Frame " in run.stdout and "Chile" in run.stdout
     again = subprocess.run(base + ["--fill", "--current", str(tmp_path / "f.md")],
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8", errors="replace")
     assert again.returncode == 0, again.stderr + again.stdout
     assert "Current frame: 50 cards hung" in again.stdout
 
@@ -676,7 +676,7 @@ def test_command_line_without_joker_row(tmp_path):
            "--frame", str(tmp_path / "frame.yaml"), "--fill", "--iterations", "5000",
            "--max-jokers", "5", "--quiet", "--html", str(tmp_path / "o.html"),
            "--save", str(tmp_path / "f.md")]
-    run = subprocess.run(cmd, capture_output=True, text=True)
+    run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     assert run.returncode == 0, run.stderr
     assert "no joker row" in run.stdout and "Jokers in row" not in run.stdout
     assert "jokers" not in (tmp_path / "f.md").read_text(encoding="utf-8")
@@ -697,11 +697,11 @@ def test_command_line_end_to_end(tmp_path):
     saved = tmp_path / "frame.md"
     cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
            "--fill", "--quiet", "--iterations", "20000", "--html", str(out), "--save", str(saved)]
-    run = subprocess.run(cmd, capture_output=True, text=True)
+    run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     assert run.returncode == 0, run.stderr
     assert out.exists() and "Card frame" in out.read_text(encoding="utf-8")
     again = subprocess.run(cmd[:2] + [cmd[2], "--fill", "--quiet", "--iterations", "20000",
                                       "--html", str(out), "--current", str(saved)],
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8", errors="replace")
     assert again.returncode == 0, again.stderr
     assert "Current frame: 65 cards hung" in again.stdout
