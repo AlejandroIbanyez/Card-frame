@@ -682,6 +682,18 @@ def test_command_line_without_joker_row(tmp_path):
     assert "jokers" not in (tmp_path / "f.md").read_text(encoding="utf-8")
 
 
+def test_the_examples_build_script_writes_every_page(tmp_path):
+    cmd = [sys.executable, str(ROOT / "tools" / "build_examples.py"),
+           "--output-dir", str(tmp_path), "--iterations", "2000"]
+    run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+    assert run.returncode == 0, run.stderr
+    names = {p.name for p in tmp_path.iterdir()}
+    assert names == {"frame.html", "frame-french-no-jokers.html", "frame-spanish-40.html",
+                     "frame-tarot-minor.html", "current_frame.md"}
+    page = (tmp_path / "frame-spanish-40.html").read_text(encoding="utf-8")
+    assert page.count("<h2>Proposal") == 3 and "<h1>Spanish 40-card deck" in page
+
+
 def test_html_title_and_narrow_screens(tmp_path):
     out = tmp_path / "o.html"
     cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),

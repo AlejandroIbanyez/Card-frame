@@ -131,12 +131,12 @@ python card_frame.py decks.yaml --frame examples/frames/spanish-40.yaml
 
 Included frames, in `examples/frames/`:
 
-| File | Frame | Try it with |
-|---|---|---|
-| `french-13x5.yaml` | French deck plus jokers and backs: 13 columns, 5 rows (the default) | `examples/decks.yaml` |
-| `french-no-jokers.yaml` | French deck only: 13 columns, 4 rows | `examples/decks.yaml` |
-| `spanish-40.yaml` | Spanish deck plus jokers and backs: 10 columns, 5 rows | `examples/spanish_decks.yaml` |
-| `tarot-minor.yaml` | Tarot minor arcana: 14 columns, 4 rows | `examples/tarot_decks.yaml` |
+| File | Frame | Try it with | Result |
+|---|---|---|---|
+| `french-13x5.yaml` | French deck plus jokers and backs: 13 columns, 5 rows (the default) | `examples/decks.yaml` | [live page](https://alejandroibanyez.github.io/Card-frame/examples/frame.html) |
+| `french-no-jokers.yaml` | French deck only: 13 columns, 4 rows | `examples/decks.yaml` | [live page](https://alejandroibanyez.github.io/Card-frame/examples/frame-french-no-jokers.html) |
+| `spanish-40.yaml` | Spanish deck plus jokers and backs: 10 columns, 5 rows | `examples/spanish_decks.yaml` | [live page](https://alejandroibanyez.github.io/Card-frame/examples/frame-spanish-40.html) (three proposals) |
+| `tarot-minor.yaml` | Tarot minor arcana: 14 columns, 4 rows | `examples/tarot_decks.yaml` | [live page](https://alejandroibanyez.github.io/Card-frame/examples/frame-tarot-minor.html) |
 
 ## Modes
 
@@ -205,6 +205,7 @@ a deck that has one favorite is not reported for lacking another.
 | `--iterations` | 200000 | Annealing iterations for the position optimizer. |
 | `--seed` | 0 | Seed for repeatable results. |
 | `--html FILE` | frame.html | Where to write the HTML. |
+| `--title TEXT` | Card frame | Heading of the HTML page. |
 | `--quiet` | off | No progress messages. |
 
 ## How it works
@@ -233,6 +234,17 @@ a deck that has one favorite is not reported for lacking another.
 pip install -r requirements-dev.txt
 pytest
 ```
+
+## Rebuilding the examples
+
+The pages in `examples/` (the ones linked above, published with GitHub Pages) and `examples/current_frame.md`
+are generated, with fixed seeds, by:
+
+```
+python tools/build_examples.py
+```
+
+Run it after changing the algorithm or the example decks and frames, and commit the result.
 
 ## License
 
