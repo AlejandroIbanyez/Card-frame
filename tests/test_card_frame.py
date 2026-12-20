@@ -682,6 +682,16 @@ def test_command_line_without_joker_row(tmp_path):
     assert "jokers" not in (tmp_path / "f.md").read_text(encoding="utf-8")
 
 
+def test_html_title_and_narrow_screens(tmp_path):
+    out = tmp_path / "o.html"
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
+           "--quiet", "--iterations", "2000", "--html", str(out), "--title", "Trip <cards> & more"]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+    page = out.read_text(encoding="utf-8")
+    assert "<title>Trip &lt;cards&gt; &amp; more</title>" in page and "<h1>Trip &lt;cards&gt; &amp; more</h1>" in page
+    assert 'name="viewport"' in page and 'class="wrap"' in page and 'style="--cols:13"' in page
+
+
 def test_output_survives_a_legacy_code_page(tmp_path):
     """Redirected stdout on Windows defaults to cp1252, which cannot encode the suit symbols."""
     env = dict(os.environ, PYTHONIOENCODING="cp1252")

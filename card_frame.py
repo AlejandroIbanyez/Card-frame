@@ -1066,10 +1066,11 @@ def grid_html(frame, slots, result, dups, decks, current=None):
             cells.append(
                 f'<div class="c" style="background:{color};border:{border};{stripe}{outline}'
                 f'opacity:{opacity}"><small>{html.escape(card)}</small>{body}</div>')
-    return f'<div class="g">{"".join(cells)}</div>'
+    return (f'<div class="wrap"><div class="g" style="--cols:{frame.cols}">'
+            f'{"".join(cells)}</div></div>')
 
 
-def write_html(path, frame, proposals, decks, current=None):
+def write_html(path, frame, proposals, decks, current=None, title="Card frame"):
     legend = "".join(f'<span style="background:{v};padding:2px 8px;margin-right:6px">{k}</span>'
                      for k, v in CATEGORY_COLORS.items())
     if any(p[4] for p in proposals):
@@ -1093,15 +1094,19 @@ def write_html(path, frame, proposals, decks, current=None):
             f"<h2>Proposal {i}{best}{jokers}</h2>"
             f'<p class="m">score {objective:.0f}{html.escape(info)}</p>'
             + grid_html(frame, slots, result, dups, decks, current))
-    page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Card frame</title>
+    title = html.escape(title)
+    page = f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <style>
 body{{font-family:sans-serif;margin:20px}}
-.g{{display:grid;grid-template-columns:repeat({frame.cols},1fr);gap:4px;max-width:1300px}}
+.wrap{{overflow-x:auto}}
+.g{{display:grid;grid-template-columns:repeat({frame.cols},1fr);gap:4px;max-width:1300px;
+min-width:calc(var(--cols) * 74px)}}
 .c{{min-height:60px;padding:4px;font-size:12px;display:flex;flex-direction:column;
 justify-content:space-between;border-radius:4px;box-sizing:border-box}}
 small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{margin:28px 0 4px}}
 </style>
-<h1>Card frame</h1>
+<h1>{title}</h1>
 <p>{legend}</p>
 {tag_legend}
 {''.join(sections)}"""
@@ -1118,6 +1123,7 @@ def build_parser():
     ap.add_argument("decks", help="YAML file with the decks and your preferences")
     ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
+    ap.add_argument("--title", default="Card frame", help="heading of the HTML page (default: Card frame)")
     ap.add_argument("--fill", action="store_true",
                     help="fill every slot, using extra cards of each deck as duplicates")
     ap.add_argument("-n", "--proposals", type=int, default=1,
@@ -1230,7 +1236,7 @@ def main(argv=None):
         print("\nDetails of proposal 1:")
     _, k, slots, result, dups, _ = proposals[0]
     print_report(frame, k, slots, result, dups, decks, current or None)
-    write_html(a.html, frame, proposals, decks, current or None)
+    write_html(a.html, frame, proposals, decks, current or None, a.title)
     if a.save:
         base, ext = os.path.splitext(a.save)
         for i, (_, kk, _, res, _, _) in enumerate(proposals, 1):
