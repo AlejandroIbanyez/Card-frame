@@ -185,6 +185,33 @@ Missed preferences:
 If every deck got its top-rated card, it says so instead. Cards of the same value are not counted as missed:
 a deck that has one favorite is not reported for lacking another.
 
+## Photos of your cards
+
+In the HTML page each slot is drawn as a card: rank and suit, a joker face, and a card back in the color of the
+deck. A band at the bottom shows the deck and how much you like that card; the stripe on the left edge is the
+deck's color. These drawings are placeholders for photos of the real cards:
+
+```
+python card_frame.py decks.yaml --images photos
+```
+
+The script looks for each card at `photos/<deck>/<card>.jpg`, where `<deck>` is the deck's name exactly as in the
+decks file. It accepts `.jpg`, `.jpeg`, `.png`, `.webp` and `.svg`. Suit symbols are spelled out in the file name:
+
+| Card | File |
+|---|---|
+| `A♠` | `photos/Japan/A-spades.jpg` |
+| `10♥` | `photos/Japan/10-hearts.jpg` |
+| `K♦`, `7♣` | `K-diamonds.jpg`, `7-clubs.jpg` |
+| `JOKER`, `BACK` | `photos/Japan/JOKER.jpg`, `photos/Japan/BACK.jpg` |
+| `7oros` (a custom frame) | `photos/Spain/7oros.jpg` |
+
+You only need the photos you have: a card without a file keeps its drawing, and so does one whose file cannot be
+loaded, so you can add them a few at a time. The script prints how many of the cards in the frame have a photo.
+Photos are cropped to fill the card, which is 5:7, so portrait photos of that proportion look best. Addresses in the
+page are relative to the HTML file, so keep the page and the photos folder together (committing both is enough to
+publish them with GitHub Pages). `--style plain` ignores photos.
+
 ## Options
 
 | Option | Default | Description |
@@ -206,6 +233,8 @@ a deck that has one favorite is not reported for lacking another.
 | `--seed` | 0 | Seed for repeatable results. |
 | `--html FILE` | frame.html | Where to write the HTML. |
 | `--title TEXT` | Card frame | Heading of the HTML page. |
+| `--style` | cards | `cards` draws each slot as a card; `plain` uses labeled boxes. |
+| `--images DIR` | | Folder with photos of your cards (see [Photos of your cards](#photos-of-your-cards)). |
 | `--quiet` | off | No progress messages. |
 
 ## How it works
