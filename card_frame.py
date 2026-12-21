@@ -948,6 +948,9 @@ CATEGORY_COLORS = {
     "avoid": "#f2a5a5",
 }
 
+SUIT_SYMBOLS = {"♥": "♥", "♦": "♦", "♣": "♣", "♠": "♠",
+                "hearts": "♥", "diamonds": "♦", "clubs": "♣", "spades": "♠"}
+
 
 def _holder_text(card, holders, decks):
     who = holders.get(card, [])
@@ -1037,8 +1040,75 @@ def tag_css(tag):
     return f"hsl({hue},60%,50%)"
 
 
-def grid_html(frame, slots, result, dups, decks, current=None):
+def suit_symbol(suit):
+    """The ♥ ♦ ♣ ♠ symbol for a suit label (the symbol itself or its English name), else None."""
+    return SUIT_SYMBOLS.get(suit.lower())
+
+
+def card_face(card, rank, suit):
+    """A placeholder drawing of a card: rank in the corner, suit in the middle."""
+    if card == JOKER:
+        return '<div class="face joker"><span class="mid">★<br>JOKER</span></div>'
+    if card == BACK:
+        return '<div class="face back"></div>'
+    symbol = suit_symbol(suit)
+    if symbol:
+        tone = "red" if symbol in "♥♦" else "black"
+        return (f'<div class="face {tone}"><span class="rk">{html.escape(rank)}<br>{symbol}</span>'
+                f'<span class="mid big">{symbol}</span></div>')
+    # Other suits get their name and a stable color of their own.
+    return (f'<div class="face" style="color:{tag_css(suit.lower())}">'
+            f'<span class="rk">{html.escape(rank)}</span><span class="mid">{html.escape(suit)}</span></div>')
+
+
+def _plain_cell(card, name, is_dup, changed, before, decks):
+    stripe = ""
+    if name:
+        color = CATEGORY_COLORS[category(decks[name], card)]
+        body = f"<b>{html.escape(name)}</b>" + (" <i>(dup)</i>" if is_dup else "")
+        if changed:
+            body += f'<small class="was">was: {html.escape(before or "empty")}</small>'
+        border = "1px dashed #555" if is_dup else "1px solid #888"
+        opacity = "0.8" if is_dup else "1"
+        tags = decks[name]["tags"]
+        if tags:
+            stripe = f"border-left:7px solid {tag_css(tags[0])};"
+    else:
+        color, body, border, opacity = "#fff", "&nbsp;", "2px dashed #bbb", "1"
+        if changed:
+            body = f'<small class="was">remove: {html.escape(before)}</small>'
+    outline = "outline:3px solid #e8590c;outline-offset:-1px;" if changed else ""
+    return (f'<div class="c" style="background:{color};border:{border};{stripe}{outline}'
+            f'opacity:{opacity}"><small>{html.escape(card)}</small>{body}</div>')
+
+
+def _card_cell(card, parts, name, is_dup, changed, before, decks):
+    face = card_face(card, *parts.get(card, ("", "")))
+    classes = ["t"] + (["dup"] if is_dup else []) + (["chg"] if changed else [])
+    tip, bar, band = html.escape(card), "", ""
+    if name:
+        deck = decks[name]
+        tags = deck["tags"]
+        if tags:
+            bar = f'<i class="tag" style="background:{tag_css(tags[0])}"></i>'
+            if card == BACK:
+                face = face.replace('class="face back"', f'class="face back" style="--back:{tag_css(tags[0])}"')
+        label = html.escape(name) + (" <i>(dup)</i>" if is_dup else "")
+        if changed:
+            label += f'<small>was: {html.escape(before or "empty")}</small>'
+        color = CATEGORY_COLORS[category(deck, card)]
+        band = f'<span class="name" style="background:{color}">{label}</span>'
+        tip = f"{html.escape(name)}: {tip}"
+    else:
+        classes.append("empty")
+        if changed:
+            band = f'<span class="name gone">remove: {html.escape(before)}</span>'
+    return f'<div class="{" ".join(classes)}" title="{tip}">{face}{bar}{band}</div>'
+
+
+def grid_html(frame, slots, result, dups, decks, current=None, style="cards"):
     card_at = {(r, c): t for r, c, t in slots}
+    parts = {rank + suit: (rank, suit) for suit in frame.suits for rank in frame.ranks}
     cells = []
     for r in range(frame.rows):
         for c in range(frame.cols):
@@ -1046,31 +1116,15 @@ def grid_html(frame, slots, result, dups, decks, current=None):
             name = result.get((r, c))
             before = current.get((r, c), (None,))[0] if current else None
             changed = current is not None and before != name
-            stripe = ""
-            if name:
-                color = CATEGORY_COLORS[category(decks[name], card)]
-                is_dup = (r, c) in dups
-                body = f"<b>{html.escape(name)}</b>" + (" <i>(dup)</i>" if is_dup else "")
-                if changed:
-                    body += f'<small class="was">was: {html.escape(before or "empty")}</small>'
-                border = "1px dashed #555" if is_dup else "1px solid #888"
-                opacity = "0.8" if is_dup else "1"
-                tags = decks[name]["tags"]
-                if tags:
-                    stripe = f"border-left:7px solid {tag_css(tags[0])};"
+            if style == "plain":
+                cells.append(_plain_cell(card, name, (r, c) in dups, changed, before, decks))
             else:
-                color, body, border, opacity = "#fff", "&nbsp;", "2px dashed #bbb", "1"
-                if changed:
-                    body = f'<small class="was">remove: {html.escape(before)}</small>'
-            outline = "outline:3px solid #e8590c;outline-offset:-1px;" if changed else ""
-            cells.append(
-                f'<div class="c" style="background:{color};border:{border};{stripe}{outline}'
-                f'opacity:{opacity}"><small>{html.escape(card)}</small>{body}</div>')
+                cells.append(_card_cell(card, parts, name, (r, c) in dups, changed, before, decks))
     return (f'<div class="wrap"><div class="g" style="--cols:{frame.cols}">'
             f'{"".join(cells)}</div></div>')
 
 
-def write_html(path, frame, proposals, decks, current=None, title="Card frame"):
+def write_html(path, frame, proposals, decks, current=None, title="Card frame", style="cards"):
     legend = "".join(f'<span style="background:{v};padding:2px 8px;margin-right:6px">{k}</span>'
                      for k, v in CATEGORY_COLORS.items())
     if any(p[4] for p in proposals):
@@ -1093,7 +1147,7 @@ def write_html(path, frame, proposals, decks, current=None, title="Card frame"):
         sections.append(
             f"<h2>Proposal {i}{best}{jokers}</h2>"
             f'<p class="m">score {objective:.0f}{html.escape(info)}</p>'
-            + grid_html(frame, slots, result, dups, decks, current))
+            + grid_html(frame, slots, result, dups, decks, current, style))
     title = html.escape(title)
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -1101,10 +1155,30 @@ def write_html(path, frame, proposals, decks, current=None, title="Card frame"):
 body{{font-family:sans-serif;margin:20px}}
 .wrap{{overflow-x:auto}}
 .g{{display:grid;grid-template-columns:repeat({frame.cols},1fr);gap:4px;max-width:1300px;
-min-width:calc(var(--cols) * 74px)}}
+min-width:calc(var(--cols) * 80px)}}
 .c{{min-height:60px;padding:4px;font-size:12px;display:flex;flex-direction:column;
 justify-content:space-between;border-radius:4px;box-sizing:border-box}}
 small{{color:#555}} .was{{color:#b34700}} .m{{color:#555;margin:0 0 8px}} h2{{margin:28px 0 4px}}
+.t{{position:relative;aspect-ratio:5/7;border:1px solid #8a8a8a;border-radius:6px;overflow:hidden;
+background:#fff;box-sizing:border-box}}
+.t.dup{{border-style:dashed;border-color:#555}}
+.t.empty{{border:2px dashed #bbb;background:transparent}}
+.t.empty .face{{opacity:.35}}
+.t.chg{{outline:3px solid #e8590c;outline-offset:-1px}}
+.face{{position:absolute;inset:0;background:#fff;color:#222;font-family:Georgia,serif}}
+.face.red{{color:#c0392b}}
+.rk{{position:absolute;top:4px;left:9px;font:700 13px/1.1 Georgia,serif;text-align:center}}
+.mid{{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);text-align:center;font-size:12px;
+font-weight:700;line-height:1.1;max-width:88%}}
+.mid.big{{font-size:38px;font-weight:400}}
+.face.joker{{background:linear-gradient(135deg,#fff,#efe6ff);color:#6a3fb5}}
+.face.back{{background-color:var(--back,#46608c);box-shadow:inset 0 0 0 4px #fff;
+background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.28) 0 4px,transparent 4px 9px)}}
+.tag{{position:absolute;left:0;top:0;bottom:0;width:5px;z-index:2}}
+.name{{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:2px 3px 2px 8px;font:600 10.5px/1.25 sans-serif;
+color:#222;max-height:2.7em;overflow:hidden;overflow-wrap:break-word}}
+.name small{{display:block;color:#7a3300;font-weight:400}}
+.name.gone{{background:#ffe3d1}}
 </style>
 <h1>{title}</h1>
 <p>{legend}</p>
@@ -1124,6 +1198,8 @@ def build_parser():
     ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
     ap.add_argument("--title", default="Card frame", help="heading of the HTML page (default: Card frame)")
+    ap.add_argument("--style", choices=["cards", "plain"], default="cards",
+                    help="HTML look: slots drawn as cards (default) or as plain labeled boxes")
     ap.add_argument("--fill", action="store_true",
                     help="fill every slot, using extra cards of each deck as duplicates")
     ap.add_argument("-n", "--proposals", type=int, default=1,
@@ -1236,7 +1312,7 @@ def main(argv=None):
         print("\nDetails of proposal 1:")
     _, k, slots, result, dups, _ = proposals[0]
     print_report(frame, k, slots, result, dups, decks, current or None)
-    write_html(a.html, frame, proposals, decks, current or None, a.title)
+    write_html(a.html, frame, proposals, decks, current or None, a.title, a.style)
     if a.save:
         base, ext = os.path.splitext(a.save)
         for i, (_, kk, _, res, _, _) in enumerate(proposals, 1):

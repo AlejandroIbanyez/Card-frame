@@ -694,6 +694,50 @@ def test_the_examples_build_script_writes_every_page(tmp_path):
     assert page.count("<h2>Proposal") == 3 and "<h1>Spanish 40-card deck" in page
 
 
+def page_for(tmp_path, *extra, frame=None, decks="decks.yaml"):
+    out = tmp_path / "page.html"
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / decks),
+           "--quiet", "--iterations", "2000", "--html", str(out), *extra]
+    if frame:
+        cmd += ["--frame", str(ROOT / "examples" / "frames" / f"{frame}.yaml")]
+    run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+    assert run.returncode == 0, run.stderr
+    return out.read_text(encoding="utf-8"), run.stdout
+
+
+def test_card_style_draws_a_card_in_every_slot(tmp_path):
+    page, _ = page_for(tmp_path, "--fill")
+    assert page.count('<div class="t') == 65
+    assert 'class="face red"' in page and 'class="face black"' in page
+    assert 'class="face joker"' in page and 'class="face back"' in page
+    assert "Japan: A♠" in page                       # tooltip: deck and card
+
+
+def test_card_style_gives_other_suits_a_name_and_a_color(tmp_path):
+    page, _ = page_for(tmp_path, frame="spanish-40", decks="spanish_decks.yaml")
+    assert '<span class="mid">oros</span>' in page and 'class="face red"' not in page
+
+
+def test_card_style_marks_duplicates_empty_slots_and_changes(tmp_path):
+    page, _ = page_for(tmp_path, "--fill")
+    assert 'class="t dup"' in page and "<i>(dup)</i>" in page
+    empty, _ = page_for(tmp_path)                    # one card per deck leaves empty slots
+    assert 'class="t empty"' in empty
+    saved = tmp_path / "frame.md"
+    page_for(tmp_path, "--save", str(saved))
+    lines = saved.read_text(encoding="utf-8").splitlines()
+    row = next(i for i, ln in enumerate(lines) if ln.startswith("|") and "Japan" in ln)
+    lines[row] = lines[row].replace("Japan", "Norway", 1)          # a card that is now elsewhere
+    saved.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    changed, _ = page_for(tmp_path, "--current", str(saved))
+    assert 'class="t chg"' in changed and "was: " in changed
+
+
+def test_plain_style_keeps_the_labeled_boxes(tmp_path):
+    page, _ = page_for(tmp_path, "--style", "plain")
+    assert page.count('<div class="c"') == 65 and '<div class="t' not in page
+
+
 def test_html_title_and_narrow_screens(tmp_path):
     out = tmp_path / "o.html"
     cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
