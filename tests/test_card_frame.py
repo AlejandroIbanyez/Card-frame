@@ -733,6 +733,56 @@ def test_card_style_marks_duplicates_empty_slots_and_changes(tmp_path):
     assert 'class="t chg"' in changed and "was: " in changed
 
 
+PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                      "0000000d49444154789c6360f8cfc0f01f0005000101a5f645400000000049454e44ae426082")
+
+
+@pytest.mark.parametrize("card, expected", [
+    ("A♠", "A-spades"), ("10♥", "10-hearts"), ("K♦", "K-diamonds"), ("7♣", "7-clubs"),
+    ("JOKER", "JOKER"), ("BACK", "BACK"), ("7oros", "7oros"), ("Queencups", "Queencups"),
+])
+def test_image_id(card, expected):
+    assert cf.image_id(card) == expected
+
+
+def test_photo_library_addresses_are_relative_to_the_page(tmp_path):
+    photos = tmp_path / "photos"
+    (photos / "Países Bajos").mkdir(parents=True)
+    (photos / "Países Bajos" / "7-hearts.jpg").write_bytes(PIXEL)
+    (photos / "Japan").mkdir()
+    (photos / "Japan" / "BACK.webp").write_bytes(PIXEL)
+    page = tmp_path / "out" / "page.html"
+    page.parent.mkdir()
+    library = cf.PhotoLibrary(photos, page)
+    assert library("Países Bajos", "7♥") == "../photos/Pa%C3%ADses%20Bajos/7-hearts.jpg"
+    assert library("Japan", "BACK") == "../photos/Japan/BACK.webp"
+    assert library("Japan", "A♠") is None and library("Nowhere", "7♥") is None
+    assert library("../photos", "A♠") is None                     # a deck name is not a path
+    assert library.summary().startswith("Photos: 2 of 5 cards")
+
+
+def test_photos_replace_the_placeholder_and_missing_ones_keep_it(tmp_path):
+    (tmp_path / "photos" / "Japan").mkdir(parents=True)
+    (tmp_path / "photos" / "Japan" / "A-spades.png").write_bytes(PIXEL)
+    page, out = page_for(tmp_path, "--images", str(tmp_path / "photos"))
+    assert page.count('<img class="photo"') == 1
+    assert 'src="photos/Japan/A-spades.png"' in page and 'onerror="this.remove()"' in page
+    assert "Photos: 1 of 15 cards" in out
+    assert page.count('<div class="face') == 65                  # every slot still has its placeholder
+
+
+def test_images_option_errors_and_plain_style(tmp_path):
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(ROOT / "examples" / "decks.yaml"),
+           "--quiet", "--iterations", "2000", "--html", str(tmp_path / "o.html")]
+    missing = subprocess.run(cmd + ["--images", str(tmp_path / "nope")], capture_output=True,
+                             encoding="utf-8", errors="replace")
+    assert missing.returncode != 0 and "is not a folder" in missing.stderr
+    (tmp_path / "photos").mkdir()
+    plain = subprocess.run(cmd + ["--images", str(tmp_path / "photos"), "--style", "plain"],
+                           capture_output=True, encoding="utf-8", errors="replace")
+    assert plain.returncode == 0 and "--images ignored" in plain.stdout
+
+
 def test_plain_style_keeps_the_labeled_boxes(tmp_path):
     page, _ = page_for(tmp_path, "--style", "plain")
     assert page.count('<div class="c"') == 65 and '<div class="t' not in page

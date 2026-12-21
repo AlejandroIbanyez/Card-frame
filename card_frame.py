@@ -20,6 +20,8 @@ import random
 import re
 import sys
 import time
+import urllib.parse
+from pathlib import Path
 
 import numpy as np
 import yaml
@@ -948,6 +950,9 @@ CATEGORY_COLORS = {
     "avoid": "#f2a5a5",
 }
 
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".svg")
+SUIT_FILE_NAMES = {"♥": "hearts", "♦": "diamonds", "♣": "clubs", "♠": "spades"}
+
 SUIT_SYMBOLS = {"♥": "♥", "♦": "♦", "♣": "♣", "♠": "♠",
                 "hearts": "♥", "diamonds": "♦", "clubs": "♣", "spades": "♠"}
 
@@ -1040,6 +1045,49 @@ def tag_css(tag):
     return f"hsl({hue},60%,50%)"
 
 
+def image_id(card):
+    """File name (without extension) of a card's photo: A♠ -> A-spades, 7oros -> 7oros."""
+    for symbol, name in SUIT_FILE_NAMES.items():
+        if card.endswith(symbol):
+            return f"{card[:-1]}-{name}"
+    return card
+
+
+class PhotoLibrary:
+    """Photos of the cards, found as <folder>/<deck>/<card id>.jpg (or .png, .webp, ...).
+
+    Gives the address of a photo relative to the HTML page, so the page and the folder
+    can be moved or published together.
+    """
+
+    def __init__(self, folder, html_path):
+        self.folder = Path(folder)
+        self.base = Path(html_path).resolve().parent
+        self.looked, self.found = set(), set()
+
+    def __call__(self, deck, card):
+        key = (deck, card)
+        self.looked.add(key)
+        if Path(deck).name != deck or deck in (".", ".."):  # a deck name is not a path
+            return None
+        for ext in IMAGE_EXTENSIONS:
+            path = self.folder / deck / (image_id(card) + ext)
+            if path.is_file():
+                self.found.add(key)
+                return self._address(path.resolve())
+        return None
+
+    def _address(self, path):
+        try:
+            relative = os.path.relpath(path, self.base)
+        except ValueError:  # another drive on Windows
+            return path.as_uri()
+        return urllib.parse.quote(relative.replace(os.sep, "/"))
+
+    def summary(self):
+        return f"Photos: {len(self.found)} of {len(self.looked)} cards have an image in {self.folder}."
+
+
 def suit_symbol(suit):
     """The ♥ ♦ ♣ ♠ symbol for a suit label (the symbol itself or its English name), else None."""
     return SUIT_SYMBOLS.get(suit.lower())
@@ -1082,7 +1130,7 @@ def _plain_cell(card, name, is_dup, changed, before, decks):
             f'opacity:{opacity}"><small>{html.escape(card)}</small>{body}</div>')
 
 
-def _card_cell(card, parts, name, is_dup, changed, before, decks):
+def _card_cell(card, parts, name, is_dup, changed, before, decks, photos=None):
     face = card_face(card, *parts.get(card, ("", "")))
     classes = ["t"] + (["dup"] if is_dup else []) + (["chg"] if changed else [])
     tip, bar, band = html.escape(card), "", ""
@@ -1093,6 +1141,10 @@ def _card_cell(card, parts, name, is_dup, changed, before, decks):
             bar = f'<i class="tag" style="background:{tag_css(tags[0])}"></i>'
             if card == BACK:
                 face = face.replace('class="face back"', f'class="face back" style="--back:{tag_css(tags[0])}"')
+        photo = photos(name, card) if photos else None
+        if photo:
+            face += (f'<img class="photo" src="{html.escape(photo)}" loading="lazy" '
+                     f'alt="{html.escape(name)}: {html.escape(card)}" onerror="this.remove()">')
         label = html.escape(name) + (" <i>(dup)</i>" if is_dup else "")
         if changed:
             label += f'<small>was: {html.escape(before or "empty")}</small>'
@@ -1106,7 +1158,7 @@ def _card_cell(card, parts, name, is_dup, changed, before, decks):
     return f'<div class="{" ".join(classes)}" title="{tip}">{face}{bar}{band}</div>'
 
 
-def grid_html(frame, slots, result, dups, decks, current=None, style="cards"):
+def grid_html(frame, slots, result, dups, decks, current=None, style="cards", photos=None):
     card_at = {(r, c): t for r, c, t in slots}
     parts = {rank + suit: (rank, suit) for suit in frame.suits for rank in frame.ranks}
     cells = []
@@ -1119,12 +1171,13 @@ def grid_html(frame, slots, result, dups, decks, current=None, style="cards"):
             if style == "plain":
                 cells.append(_plain_cell(card, name, (r, c) in dups, changed, before, decks))
             else:
-                cells.append(_card_cell(card, parts, name, (r, c) in dups, changed, before, decks))
+                cells.append(_card_cell(card, parts, name, (r, c) in dups, changed, before, decks, photos))
     return (f'<div class="wrap"><div class="g" style="--cols:{frame.cols}">'
             f'{"".join(cells)}</div></div>')
 
 
-def write_html(path, frame, proposals, decks, current=None, title="Card frame", style="cards"):
+def write_html(path, frame, proposals, decks, current=None, title="Card frame", style="cards",
+               images=None):
     legend = "".join(f'<span style="background:{v};padding:2px 8px;margin-right:6px">{k}</span>'
                      for k, v in CATEGORY_COLORS.items())
     if any(p[4] for p in proposals):
@@ -1140,6 +1193,7 @@ def write_html(path, frame, proposals, decks, current=None, title="Card frame", 
         tag_legend = "<p>Deck color (left stripe): " + "".join(
             f'<span style="border-left:7px solid {tag_css(t)};padding:2px 8px;'
             f'margin-right:6px;background:#f4f4f4">{html.escape(t)}</span>' for t in tags) + "</p>"
+    photos = PhotoLibrary(images, path) if images else None
     sections = []
     for i, (objective, k, slots, result, dups, info) in enumerate(proposals, 1):
         best = " (best score)" if i == 1 and len(proposals) > 1 else ""
@@ -1147,7 +1201,7 @@ def write_html(path, frame, proposals, decks, current=None, title="Card frame", 
         sections.append(
             f"<h2>Proposal {i}{best}{jokers}</h2>"
             f'<p class="m">score {objective:.0f}{html.escape(info)}</p>'
-            + grid_html(frame, slots, result, dups, decks, current, style))
+            + grid_html(frame, slots, result, dups, decks, current, style, photos))
     title = html.escape(title)
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -1174,6 +1228,7 @@ font-weight:700;line-height:1.1;max-width:88%}}
 .face.joker{{background:linear-gradient(135deg,#fff,#efe6ff);color:#6a3fb5}}
 .face.back{{background-color:var(--back,#46608c);box-shadow:inset 0 0 0 4px #fff;
 background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.28) 0 4px,transparent 4px 9px)}}
+.photo{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}}
 .tag{{position:absolute;left:0;top:0;bottom:0;width:5px;z-index:2}}
 .name{{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:2px 3px 2px 8px;font:600 10.5px/1.25 sans-serif;
 color:#222;max-height:2.7em;overflow:hidden;overflow-wrap:break-word}}
@@ -1187,6 +1242,8 @@ color:#222;max-height:2.7em;overflow:hidden;overflow-wrap:break-word}}
     with open(path, "w", encoding="utf-8") as f:
         f.write(page)
     print(f"HTML saved to {path} ({len(proposals)} proposal{'s' if len(proposals) != 1 else ''})")
+    if photos:
+        print(photos.summary())
 
 
 # --------------------------------------------------------------------------- command line
@@ -1198,6 +1255,8 @@ def build_parser():
     ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
     ap.add_argument("--title", default="Card frame", help="heading of the HTML page (default: Card frame)")
+    ap.add_argument("--images", metavar="DIR",
+                    help="folder with photos of the cards, as DIR/<deck>/<card>.jpg (see the README)")
     ap.add_argument("--style", choices=["cards", "plain"], default="cards",
                     help="HTML look: slots drawn as cards (default) or as plain labeled boxes")
     ap.add_argument("--fill", action="store_true",
@@ -1244,6 +1303,8 @@ def use_utf8_output():
 def main(argv=None):
     use_utf8_output()
     a = build_parser().parse_args(argv)
+    if a.images and not Path(a.images).is_dir():
+        sys.exit(f"--images: {a.images} is not a folder.")
     print(f"Reading {a.decks}...")
     frame = load_frame(a.frame) if a.frame else FRENCH
     if a.frame:
@@ -1312,7 +1373,11 @@ def main(argv=None):
         print("\nDetails of proposal 1:")
     _, k, slots, result, dups, _ = proposals[0]
     print_report(frame, k, slots, result, dups, decks, current or None)
-    write_html(a.html, frame, proposals, decks, current or None, a.title, a.style)
+    images = a.images
+    if images and a.style == "plain":
+        print("(--images ignored: photos are only shown with --style cards.)")
+        images = None
+    write_html(a.html, frame, proposals, decks, current or None, a.title, a.style, images)
     if a.save:
         base, ext = os.path.splitext(a.save)
         for i, (_, kk, _, res, _, _) in enumerate(proposals, 1):
