@@ -12,6 +12,7 @@ other number of rows and columns, with or without that last row. See README.md.
 """
 import argparse
 import concurrent.futures
+import difflib
 import hashlib
 import html
 import math
@@ -186,7 +187,22 @@ class Frame:
                 rank = self._rank_lookup.get(key[:-len(suit_key)])
                 if rank is not None:
                     return rank + self._suit_lookup[suit_key]
-        raise ValueError(f"Unrecognized card: {raw!r}")
+        raise ValueError(self._unrecognized(raw, key))
+
+    def vocabulary(self):
+        """Names that can stand where a card can, besides the cards themselves."""
+        return ["ANY", *self.groups] + ([JOKER, BACK] if self.special_row else [])
+
+    def _unrecognized(self, raw, key):
+        """The message for a card that cannot be read, with a suggestion when one is close."""
+        names = {w.upper(): w for w in self.vocabulary()}
+        names.update({c.upper(): c for c in self.cards()})
+        close = difflib.get_close_matches(key, list(names), n=1, cutoff=0.75)
+        guess = f" Did you mean {names[close[0]]}?" if close else ""
+        extra = ", ".join(self.vocabulary())
+        return (f"unrecognized card {str(raw)!r}.{guess} Write a card as rank + suit, for example "
+                f"{self.ranks[0]}{self.suits[0]} (ranks: {' '.join(self.ranks)}; suits: {' '.join(self.suits)}). "
+                f"Also valid: {extra}.")
 
     def expand_cards(self, items):
         """Turn a list from the YAML into a set of cards, expanding ANY and the named groups."""
@@ -261,6 +277,14 @@ def read_yaml(path, what, expected):
     return data
 
 
+def unknown_keys(where, keys, valid):
+    """Warn about each key that is not recognized, suggesting the closest valid one."""
+    for key in sorted(map(str, keys)):
+        close = difflib.get_close_matches(key, sorted(valid), n=1, cutoff=0.6)
+        hint = f" (did you mean `{close[0]}`?)" if close else ""
+        print(f"WARNING: {where}: unknown key '{key}' ignored{hint}.")
+
+
 def kind_of(value):
     return {dict: "a mapping", list: "a list", str: "text", bool: "true/false", int: "a number",
             float: "a number", type(None): "nothing"}.get(type(value), type(value).__name__)
@@ -282,9 +306,7 @@ def as_list(value, path, where):
 def load_frame(path):
     """Read a frame definition: ranks (columns), suits (rows), optional groups and aliases."""
     data = read_yaml(path, "frame", "`ranks:` and `suits:`")
-    unknown = set(data) - FRAME_KEYS
-    if unknown:
-        print(f"WARNING: {path}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
+    unknown_keys(path, set(data) - FRAME_KEYS, FRAME_KEYS)
     for key in ("ranks", "suits"):
         if not isinstance(data.get(key), list) or not data[key]:
             sys.exit(f"{path}: `{key}:` must be a list with at least one item, like [A, 2, 3].")
@@ -337,9 +359,7 @@ def load_decks(path, frame):
             hint = " Did you forget `favorites:`?" if isinstance(d, list) else ""
             sys.exit(f"{path}: deck '{name}' should have settings like `favorites: [A♠, K♥]`, "
                      f"but holds {kind_of(d)}.{hint}")
-        unknown = set(d) - DECK_KEYS
-        if unknown:
-            print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
+        unknown_keys(name, set(d) - DECK_KEYS, DECK_KEYS)
         lists = {key: as_list(d.get(key), path, f"deck '{name}', `{key}:`")
                  for key in ("favorites", "second_choices", "missing", "avoid")}
         required = d.get("required")
@@ -351,22 +371,24 @@ def load_decks(path, frame):
         if required and not frame.special_row and str(required).strip().upper() in (JOKER, BACK):
             ignored.add(str(name))
             required = None
+        def cards(key):
+            try:
+                return frame.expand_cards(_without_specials(frame, name, lists[key], ignored))
+            except ValueError as err:
+                sys.exit(f"{path}: deck '{name}', `{key}:` {err}")
+
         try:
-            deck = {
-                "favorites": frame.expand_cards(
-                    _without_specials(frame, name, lists["favorites"], ignored)),
-                "second": frame.expand_cards(
-                    _without_specials(frame, name, lists["second_choices"], ignored)),
-                "required": frame.parse_card(required) if required else None,
-                "missing": frame.expand_cards(
-                    _without_specials(frame, name, lists["missing"], ignored))
-                | ({JOKER} if no_joker else set()),
-                "avoid": frame.expand_cards(
-                    _without_specials(frame, name, lists["avoid"], ignored)),
-                "tags": parse_tags(d.get("color")),
-            }
+            required_card = frame.parse_card(required) if required else None
         except ValueError as err:
-            sys.exit(f"{path}: deck '{name}': {err}")
+            sys.exit(f"{path}: deck '{name}', `required:` {err}")
+        deck = {
+            "favorites": cards("favorites"),
+            "second": cards("second_choices"),
+            "required": required_card,
+            "missing": cards("missing") | ({JOKER} if no_joker else set()),
+            "avoid": cards("avoid"),
+            "tags": parse_tags(d.get("color")),
+        }
         wanted = deck["favorites"] | deck["second"] | {deck["required"]}
         for card in sorted(wanted & deck["missing"] & {JOKER, BACK}):
             print(f"WARNING: {name} lists {card} but it is marked as missing.")

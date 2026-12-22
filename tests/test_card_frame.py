@@ -103,11 +103,14 @@ def test_slots_are_symmetric():
         assert row5 == row5[::-1]
 
 
-def test_unknown_yaml_keys_are_reported(tmp_path, capsys):
+def test_unknown_yaml_keys_are_reported_with_a_suggestion(tmp_path, capsys):
     f = tmp_path / "d.yaml"
-    f.write_text("Japan:\n  favourites: [A♠]\n", encoding="utf-8")
+    f.write_text("Japan:\n  favourites: [A♠]\n  colour: red\n  zzz: 1\n", encoding="utf-8")
     cf.load_decks(f, FRAME)
-    assert "unknown keys" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "unknown key 'favourites' ignored (did you mean `favorites`?)" in out
+    assert "unknown key 'colour' ignored (did you mean `color`?)" in out
+    assert "unknown key 'zzz' ignored." in out
 
 
 # --------------------------------------------------------------------------- custom frames
@@ -669,6 +672,24 @@ def test_missing_frame_and_current_files_are_reported(tmp_path):
                          "frame file", "does not exist")
     assert_clean_failure(run_cli(tmp_path, decks, "--current", str(tmp_path / "nope.md")),
                          "current-frame file", "does not exist")
+
+
+@pytest.mark.parametrize("decks, frame, phrases", [
+    ("Japan:\n  favorites: [X♠]\n", None,
+     ["deck 'Japan', `favorites:` unrecognized card 'X♠'", "for example A♥", "ranks: A 2 3", "suits: ♥ ♣ ♦ ♠",
+      "Also valid: ANY, FACES, ACES, JOKER, BACK"]),
+    ("Japan:\n  second_choices: [A♠, FACE]\n", None, ["`second_choices:`", "Did you mean FACES?"]),
+    ("Japan:\n  avoid: JOCKER\n", None, ["`avoid:`", "Did you mean JOKER?"]),
+    ("Japan:\n  required: A of spades\n", None, ["`required:` unrecognized card 'A of spades'"]),
+    ("Spain:\n  favorites: [7 oro]\n", SPANISH, ["unrecognized card '7 oro'", "Did you mean 7oros?"]),
+    ("Peru:\n  favorites: [8oros]\n", SPANISH, ["for example 1oros", "Also valid: ANY, FACES, ACES, JOKER, BACK"]),
+    ("Peru:\n  favorites: [Xhearts]\n", PLAIN, ["Also valid: ANY, FACES"]),
+])
+def test_an_unreadable_card_says_where_and_what_is_expected(tmp_path, decks, frame, phrases):
+    run = run_cli(tmp_path, decks, frame=frame)
+    assert_clean_failure(run, *phrases)
+    if frame == PLAIN:
+        assert "JOKER" not in run.stderr            # a frame without a joker row does not offer it
 
 
 def test_a_single_card_or_a_comma_separated_line_is_a_list(tmp_path):
