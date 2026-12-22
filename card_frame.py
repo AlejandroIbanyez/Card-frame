@@ -1376,6 +1376,8 @@ weight = _number("a number", 0, float)
 
 def check_output_file(option, path):
     """Fail now, not after the whole run, if the output cannot be written."""
+    if os.path.normcase(str(path)) == os.path.normcase(os.devnull):
+        return  # discarding the output is allowed (/dev/null, or nul on Windows)
     target = Path(path).resolve()
     if target.is_dir():
         sys.exit(f"{option}: {path} is a folder, not a file.")

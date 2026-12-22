@@ -9,8 +9,8 @@ The runs use fixed seeds, so the output only changes when something real changed
 import argparse
 import contextlib
 import io
-import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,20 +44,21 @@ def main():
 
     jobs = [(ROOT / "examples" / decks, frame, a.output_dir / name, title, args)
             for decks, frame, name, title, args in RUNS]
-    # The saved table of the default frame, one card per deck (the one --current is demonstrated with).
     table = a.output_dir / "current_frame.md"
-    jobs.append((ROOT / "examples" / "decks.yaml", None, Path(os.devnull), None, ["--save", str(table)]))
-
-    for decks, frame, html_path, title, args in jobs:
-        cmd = [str(decks), "--quiet", "--seed", "0", "--html", str(html_path)] + extra + args
-        if frame:
-            cmd += ["--frame", str(ROOT / "examples" / "frames" / f"{frame}.yaml")]
-        if title:
-            cmd += ["--title", title]
-        with contextlib.redirect_stdout(io.StringIO()):
-            card_frame.main(cmd)
-        written = table if "--save" in args else html_path
-        print(f"wrote {written}")
+    with tempfile.TemporaryDirectory() as scratch:
+        # The saved table of the default frame, one card per deck (the one --current is demonstrated
+        # with). Its HTML page is not an example, so it goes to a scratch folder.
+        jobs.append((ROOT / "examples" / "decks.yaml", None, Path(scratch) / "unused.html", None,
+                     ["--save", str(table)]))
+        for decks, frame, html_path, title, args in jobs:
+            cmd = [str(decks), "--quiet", "--seed", "0", "--html", str(html_path)] + extra + args
+            if frame:
+                cmd += ["--frame", str(ROOT / "examples" / "frames" / f"{frame}.yaml")]
+            if title:
+                cmd += ["--title", title]
+            with contextlib.redirect_stdout(io.StringIO()):
+                card_frame.main(cmd)
+            print(f"wrote {table if '--save' in args else html_path}")
 
 
 if __name__ == "__main__":

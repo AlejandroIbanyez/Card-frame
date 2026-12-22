@@ -689,6 +689,14 @@ def test_unwritable_output_paths_fail_before_the_work_starts(tmp_path):
     assert_clean_failure(run_cli(tmp_path, decks, "--html", str(tmp_path)), "--html:", "is a folder")
 
 
+def test_the_html_output_can_be_discarded(tmp_path):
+    """--html /dev/null (nul on Windows) is a legitimate way to keep only --save; it must not be rejected."""
+    saved = tmp_path / "f.md"
+    run = run_cli(tmp_path, "Japan:\n  favorites: [A♠]\n", "--html", os.devnull, "--save", str(saved))
+    assert run.returncode == 0, run.stderr
+    assert saved.exists() and not os.path.exists(tmp_path / "o.html")
+
+
 def test_missing_frame_and_current_files_are_reported(tmp_path):
     decks = "Japan:\n  favorites: [A♠]\n"
     assert_clean_failure(run_cli(tmp_path, decks, "--frame", str(tmp_path / "nope.yaml")),
