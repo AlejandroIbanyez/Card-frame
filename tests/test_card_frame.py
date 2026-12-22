@@ -688,8 +688,9 @@ def test_the_examples_build_script_writes_every_page(tmp_path):
     run = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     assert run.returncode == 0, run.stderr
     names = {p.name for p in tmp_path.iterdir()}
-    assert names == {"frame.html", "frame-french-no-jokers.html", "frame-spanish-40.html",
-                     "frame-tarot-minor.html", "current_frame.md"}
+    assert names == {"frame.html", "frame-with-photos.html", "frame-french-no-jokers.html",
+                     "frame-spanish-40.html", "frame-tarot-minor.html", "current_frame.md"}
+    assert '<img class="photo"' in (tmp_path / "frame-with-photos.html").read_text(encoding="utf-8")
     page = (tmp_path / "frame-spanish-40.html").read_text(encoding="utf-8")
     assert page.count("<h2>Proposal") == 3 and "<h1>Spanish 40-card deck" in page
 
@@ -786,6 +787,20 @@ def test_images_option_errors_and_plain_style(tmp_path):
 def test_plain_style_keeps_the_labeled_boxes(tmp_path):
     page, _ = page_for(tmp_path, "--style", "plain")
     assert page.count('<div class="c"') == 65 and '<div class="t' not in page
+
+
+def test_demo_photos_are_well_formed_and_named_as_images_expects(tmp_path):
+    import xml.etree.ElementTree as ET
+    cmd = [sys.executable, str(ROOT / "tools" / "make_demo_photos.py"), "--output-dir", str(tmp_path)]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+    expected = {cf.image_id(c) for c in cf.FRENCH.cards() + [cf.JOKER, cf.BACK]}
+    for folder in (tmp_path, ROOT / "examples" / "demo-photos"):    # freshly made and committed
+        decks = sorted(p.name for p in folder.iterdir())
+        assert decks == ["Italy", "Japan", "Norway", "Wales"]
+        for deck in decks:
+            assert {p.stem for p in (folder / deck).glob("*.svg")} == expected
+    for svg in tmp_path.glob("*/*.svg"):
+        ET.parse(svg)
 
 
 def test_html_title_and_narrow_screens(tmp_path):

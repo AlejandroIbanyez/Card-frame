@@ -20,6 +20,9 @@ import card_frame  # noqa: E402
 # (decks file, frame file or None, output name, page title, extra arguments)
 RUNS = [
     ("decks.yaml", None, "frame.html", "French deck in a 13x5 frame", ["--fill"]),
+    ("decks.yaml", None, "frame-with-photos.html",
+     "The same frame with photos (demo images for four decks)",
+     ["--fill", "--images", str(ROOT / "examples" / "demo-photos")]),
     ("decks.yaml", "french-no-jokers", "frame-french-no-jokers.html",
      "French deck in a 13x4 frame, no jokers", ["--fill"]),
     ("spanish_decks.yaml", "spanish-40", "frame-spanish-40.html",
