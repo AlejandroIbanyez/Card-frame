@@ -1356,6 +1356,33 @@ color:#222;max-height:2.7em;overflow:hidden;overflow-wrap:break-word}}
 
 # --------------------------------------------------------------------------- command line
 
+def _number(kind, minimum, convert):
+    """An argparse type: a number of the given kind that is at least `minimum`."""
+    def parse(text):
+        try:
+            value = convert(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} is not {kind}") from None
+        if value < minimum:
+            raise argparse.ArgumentTypeError(f"must be at least {minimum}, not {text}")
+        return value
+    return parse
+
+
+positive_int = _number("a whole number", 1, int)
+count = _number("a whole number", 0, int)
+weight = _number("a number", 0, float)
+
+
+def check_output_file(option, path):
+    """Fail now, not after the whole run, if the output cannot be written."""
+    target = Path(path).resolve()
+    if target.is_dir():
+        sys.exit(f"{option}: {path} is a folder, not a file.")
+    if not target.parent.is_dir():
+        sys.exit(f"{option}: the folder {target.parent} does not exist.")
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         description="Choose which card of each country's deck goes in each slot of a display frame.")
@@ -1369,30 +1396,30 @@ def build_parser():
                     help="HTML look: slots drawn as cards (default) or as plain labeled boxes")
     ap.add_argument("--fill", action="store_true",
                     help="fill every slot, using extra cards of each deck as duplicates")
-    ap.add_argument("-n", "--proposals", type=int, default=1,
+    ap.add_argument("-n", "--proposals", type=positive_int, default=1,
                     help="number of distinct layouts to generate (default: 1)")
     ap.add_argument("--current", help="table with the frame as it is hung now")
-    ap.add_argument("--move-cost", type=float, default=6,
+    ap.add_argument("--move-cost", type=weight, default=6,
                     help="cost of moving or replacing a card already hung (default: 6)")
     ap.add_argument("--change-jokers", action="store_true",
                     help="with --current, let the number of jokers change")
     ap.add_argument("--save", help="save the result as a table that --current can read")
     ap.add_argument("--orientation", choices=["vertical", "horizontal"], default="vertical",
                     help="table layout for --save: a row per rank (default) or per suit")
-    ap.add_argument("--dup-penalty", type=float, default=5,
+    ap.add_argument("--dup-penalty", type=weight, default=5,
                     help="cost of each repeat of the same deck in --fill (default: 5)")
-    ap.add_argument("--spread", type=float, default=20,
+    ap.add_argument("--spread", type=weight, default=20,
                     help="weight of keeping cards of the same deck apart (default: 20; 0 = off)")
-    ap.add_argument("--color-weight", type=float, default=4,
+    ap.add_argument("--color-weight", type=weight, default=4,
                     help="weight of keeping decks of the same color apart (default: 4; 0 = off)")
-    ap.add_argument("--iterations", type=int, default=200000,
+    ap.add_argument("--iterations", type=count, default=200000,
                     help="annealing iterations per joker count (default: 200000)")
     ap.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
-    ap.add_argument("--max-copies", type=int, default=None,
+    ap.add_argument("--max-copies", type=positive_int, default=None,
                     help="most cards of one deck in --fill (default: automatic)")
-    ap.add_argument("--min-jokers", type=int, default=None,
+    ap.add_argument("--min-jokers", type=count, default=None,
                     help="fewest jokers to try (default: a quarter of the columns)")
-    ap.add_argument("--max-jokers", type=int, default=None,
+    ap.add_argument("--max-jokers", type=count, default=None,
                     help="most jokers to try (default: three quarters of the columns)")
     ap.add_argument("--quiet", action="store_true", help="no progress messages")
     return ap
@@ -1413,6 +1440,9 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     if a.images and not Path(a.images).is_dir():
         sys.exit(f"--images: {a.images} is not a folder.")
+    check_output_file("--html", a.html)
+    if a.save:
+        check_output_file("--save", a.save)
     print(f"Reading {a.decks}...")
     frame = load_frame(a.frame) if a.frame else FRENCH
     if a.frame:
@@ -1494,4 +1524,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)

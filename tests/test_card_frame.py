@@ -666,6 +666,29 @@ def test_frame_file_problems_give_one_clear_message(tmp_path, frame, phrases):
     assert_clean_failure(run_cli(tmp_path, "Japan:\n  favorites: [Ax]\n", frame=frame), *phrases)
 
 
+@pytest.mark.parametrize("args, phrase", [
+    (["-n", "0"], "argument -n/--proposals: must be at least 1, not 0"),
+    (["-n", "two"], "'two' is not a whole number"),
+    (["--iterations", "-5"], "argument --iterations: must be at least 0, not -5"),
+    (["--min-jokers", "1.5"], "'1.5' is not a whole number"),
+    (["--spread", "-1"], "argument --spread: must be at least 0, not -1"),
+    (["--move-cost", "lots"], "'lots' is not a number"),
+    (["--max-copies", "0"], "argument --max-copies: must be at least 1, not 0"),
+])
+def test_bad_numbers_are_rejected_by_the_command_line(tmp_path, args, phrase):
+    run = run_cli(tmp_path, "Japan:\n  favorites: [A♠]\n", *args)
+    assert run.returncode == 2 and "Traceback" not in run.stderr and phrase in run.stderr
+
+
+def test_unwritable_output_paths_fail_before_the_work_starts(tmp_path):
+    decks = "Japan:\n  favorites: [A♠]\n"
+    assert_clean_failure(run_cli(tmp_path, decks, "--html", str(tmp_path / "nope" / "o.html")),
+                         "--html: the folder", "does not exist")
+    assert_clean_failure(run_cli(tmp_path, decks, "--save", str(tmp_path / "nope" / "f.md")),
+                         "--save: the folder", "does not exist")
+    assert_clean_failure(run_cli(tmp_path, decks, "--html", str(tmp_path)), "--html:", "is a folder")
+
+
 def test_missing_frame_and_current_files_are_reported(tmp_path):
     decks = "Japan:\n  favorites: [A♠]\n"
     assert_clean_failure(run_cli(tmp_path, decks, "--frame", str(tmp_path / "nope.yaml")),
