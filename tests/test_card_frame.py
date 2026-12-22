@@ -611,6 +611,74 @@ def test_current_frame_that_no_longer_fits_is_ignored():
     assert cf.owner_from_current(decks, slots, {}, fill=False) is None
 
 
+# --------------------------------------------------------------------------- friendly errors
+
+def run_cli(tmp_path, decks=None, *args, frame=None):
+    """Run the script on a decks file written from `decks` (None: leave it missing)."""
+    path = tmp_path / "d.yaml"
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(path), "--quiet", "--iterations", "2000",
+           "--html", str(tmp_path / "o.html")]
+    if decks is not None:
+        path.write_text(decks, encoding="utf-8")
+    if frame is not None:
+        (tmp_path / "f.yaml").write_text(frame, encoding="utf-8")
+        cmd += ["--frame", str(tmp_path / "f.yaml")]
+    return subprocess.run(cmd + list(args), capture_output=True, encoding="utf-8", errors="replace")
+
+
+def assert_clean_failure(run, *phrases):
+    assert run.returncode != 0, run.stdout
+    assert "Traceback" not in run.stderr, run.stderr
+    for phrase in phrases:
+        assert phrase in run.stderr, run.stderr
+
+
+@pytest.mark.parametrize("decks, phrases", [
+    (None, ["decks file", "does not exist"]),
+    ("", ["no decks found"]),
+    ("Japan:\n  favorites: [A♠, K♥\n", ["line"]),
+    ("Japan:\n  favorites: [A♠]\nJapan:\n  favorites: [K♥]\n", ["appears twice", "line 3"]),
+    ("- Japan\n- Norway\n", ["expected one entry per deck", "a list"]),
+    ("Japan: [A♠, K♥]\n", ["deck 'Japan'", "Did you forget `favorites:`?"]),
+    ("Japan: red\n", ["deck 'Japan'", "holds text"]),
+    ("No:\n  favorites: [A♠]\n", ["put the name in quotes"]),
+    ("Japan:\n  favorites: {a: 1}\n", ["deck 'Japan', `favorites:` should be a list"]),
+    ("Japan:\n  required: [A♠, K♥]\n", ["`required:` takes a single card"]),
+    ("Japan:\n  no_joker: maybe\n", ["`no_joker:` must be true or false"]),
+])
+def test_deck_file_problems_give_one_clear_message(tmp_path, decks, phrases):
+    assert_clean_failure(run_cli(tmp_path, decks), *phrases)
+
+
+@pytest.mark.parametrize("frame, phrases", [
+    ("ranks: A\nsuits: [x]\n", ["`ranks:` must be a list"]),
+    ("ranks: [A]\n", ["`suits:` must be a list"]),
+    ("ranks: [A]\nsuits: [x]\ngroups: {FACES: J}\n", ["`groups:` must map"]),
+    ("ranks: [A]\nsuits: [x]\naliases: {cards: {}}\n", ["`aliases:` only accepts"]),
+    ("ranks: [A]\nsuits: [x]\nspecial_row: maybe\n", ["`special_row:` must be true or false"]),
+    ("- A\n- B\n", ["expected `ranks:` and `suits:`"]),
+    ("ranks: [A, A]\nsuits: [x]\n", ["duplicate rank"]),
+])
+def test_frame_file_problems_give_one_clear_message(tmp_path, frame, phrases):
+    assert_clean_failure(run_cli(tmp_path, "Japan:\n  favorites: [Ax]\n", frame=frame), *phrases)
+
+
+def test_missing_frame_and_current_files_are_reported(tmp_path):
+    decks = "Japan:\n  favorites: [A♠]\n"
+    assert_clean_failure(run_cli(tmp_path, decks, "--frame", str(tmp_path / "nope.yaml")),
+                         "frame file", "does not exist")
+    assert_clean_failure(run_cli(tmp_path, decks, "--current", str(tmp_path / "nope.md")),
+                         "current-frame file", "does not exist")
+
+
+def test_a_single_card_or_a_comma_separated_line_is_a_list(tmp_path):
+    f = tmp_path / "d.yaml"
+    f.write_text("A:\n  favorites: A♠\nB:\n  favorites: A♠, K♥\nC:\n  favorites: [A♠, K♥]\n", encoding="utf-8")
+    decks = cf.load_decks(f, FRAME)
+    assert decks["A"]["favorites"] == {"A♠"}
+    assert decks["B"]["favorites"] == decks["C"]["favorites"] == {"A♠", "K♥"}
+
+
 # --------------------------------------------------------------------------- command line
 
 EXAMPLES = [

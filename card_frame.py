@@ -222,20 +222,85 @@ FRENCH = Frame(
 )
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """A YAML loader that rejects repeated keys, which PyYAML would silently overwrite."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"the key {key!r} appears twice (the second one would hide the first)",
+                        key_node.start_mark)
+                seen.add(key)
+            except TypeError:  # unhashable key: the base class reports it
+                pass
+        return super().construct_mapping(node, deep)
+
+
+def read_yaml(path, what, expected):
+    """Load a YAML mapping, turning file and syntax problems into one clear message."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.load(f, Loader=UniqueKeyLoader)
+    except FileNotFoundError:
+        sys.exit(f"The {what} file {path} does not exist.")
+    except (OSError, UnicodeDecodeError) as err:
+        sys.exit(f"Cannot read the {what} file {path}: {err}")
+    except yaml.MarkedYAMLError as err:
+        mark = err.problem_mark or err.context_mark
+        sys.exit(f"{path}{f', line {mark.line + 1}' if mark else ''}: {err.problem or 'invalid YAML'}.")
+    except yaml.YAMLError as err:
+        sys.exit(f"{path}: invalid YAML ({err}).")
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        sys.exit(f"{path}: expected {expected}, but the file holds {kind_of(data)}.")
+    return data
+
+
+def kind_of(value):
+    return {dict: "a mapping", list: "a list", str: "text", bool: "true/false", int: "a number",
+            float: "a number", type(None): "nothing"}.get(type(value), type(value).__name__)
+
+
+def as_list(value, path, where):
+    """A list of items. A lone value, or several separated by commas, is accepted too."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, str):
+        return [x.strip() for x in value.split(",") if x.strip()]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [value]
+    sys.exit(f"{path}: {where} should be a list (like [A♠, K♥]), but it holds {kind_of(value)}.")
+
+
 def load_frame(path):
     """Read a frame definition: ranks (columns), suits (rows), optional groups and aliases."""
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+    data = read_yaml(path, "frame", "`ranks:` and `suits:`")
     unknown = set(data) - FRAME_KEYS
     if unknown:
         print(f"WARNING: {path}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
-    aliases = data.get("aliases") or {}
+    for key in ("ranks", "suits"):
+        if not isinstance(data.get(key), list) or not data[key]:
+            sys.exit(f"{path}: `{key}:` must be a list with at least one item, like [A, 2, 3].")
+    groups, aliases = data.get("groups") or {}, data.get("aliases") or {}
+    if not isinstance(groups, dict) or not all(isinstance(v, list) for v in groups.values()):
+        sys.exit(f"{path}: `groups:` must map each group name to a list of ranks, like FACES: [J, Q, K].")
+    if not isinstance(aliases, dict) or not all(isinstance(v, dict) for v in aliases.values()):
+        sys.exit(f"{path}: `aliases:` must have `suits:` and/or `ranks:`, each mapping a spelling to a label.")
+    if set(aliases) - {"suits", "ranks"}:
+        sys.exit(f"{path}: `aliases:` only accepts `suits:` and `ranks:`.")
     special_row = data.get("special_row", True)
     if not isinstance(special_row, bool):
-        sys.exit(f"{path}: special_row must be true or false.")
+        sys.exit(f"{path}: `special_row:` must be true or false.")
     try:
-        return Frame(data.get("ranks") or [], data.get("suits") or [], data.get("groups"),
-                     aliases.get("suits"), aliases.get("ranks"), special_row)
+        return Frame(data["ranks"], data["suits"], groups, aliases.get("suits"), aliases.get("ranks"),
+                     special_row)
     except ValueError as err:
         sys.exit(f"{path}: {err}")
 
@@ -258,30 +323,46 @@ def _without_specials(frame, name, items, ignored):
 
 
 def load_decks(path, frame):
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+    data = read_yaml(path, "decks", "one entry per deck (`Japan:` followed by its settings)")
+    if not data:
+        sys.exit(f"{path}: no decks found.")
     decks, ignored = {}, set()
     for name, d in data.items():
-        d = d or {}
+        if not isinstance(name, str):
+            sys.exit(f"{path}: a deck name was read as {name!r}. YAML turns words like No, Yes, On and Off "
+                     "into true/false, and bare numbers into numbers: put the name in quotes.")
+        if d is None:
+            d = {}
+        if not isinstance(d, dict):
+            hint = " Did you forget `favorites:`?" if isinstance(d, list) else ""
+            sys.exit(f"{path}: deck '{name}' should have settings like `favorites: [A♠, K♥]`, "
+                     f"but holds {kind_of(d)}.{hint}")
         unknown = set(d) - DECK_KEYS
         if unknown:
-            print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(unknown))}")
+            print(f"WARNING: {name}: unknown keys ignored: {', '.join(sorted(map(str, unknown)))}")
+        lists = {key: as_list(d.get(key), path, f"deck '{name}', `{key}:`")
+                 for key in ("favorites", "second_choices", "missing", "avoid")}
         required = d.get("required")
+        if isinstance(required, (list, dict)):
+            sys.exit(f"{path}: deck '{name}', `required:` takes a single card, not {kind_of(required)}.")
+        no_joker = d.get("no_joker", False)
+        if not isinstance(no_joker, bool):
+            sys.exit(f"{path}: deck '{name}', `no_joker:` must be true or false.")
         if required and not frame.special_row and str(required).strip().upper() in (JOKER, BACK):
             ignored.add(str(name))
             required = None
         try:
             deck = {
                 "favorites": frame.expand_cards(
-                    _without_specials(frame, name, d.get("favorites"), ignored)),
+                    _without_specials(frame, name, lists["favorites"], ignored)),
                 "second": frame.expand_cards(
-                    _without_specials(frame, name, d.get("second_choices"), ignored)),
+                    _without_specials(frame, name, lists["second_choices"], ignored)),
                 "required": frame.parse_card(required) if required else None,
                 "missing": frame.expand_cards(
-                    _without_specials(frame, name, d.get("missing"), ignored))
-                | ({JOKER} if d.get("no_joker") else set()),
+                    _without_specials(frame, name, lists["missing"], ignored))
+                | ({JOKER} if no_joker else set()),
                 "avoid": frame.expand_cards(
-                    _without_specials(frame, name, d.get("avoid"), ignored)),
+                    _without_specials(frame, name, lists["avoid"], ignored)),
                 "tags": parse_tags(d.get("color")),
             }
         except ValueError as err:
@@ -291,7 +372,7 @@ def load_decks(path, frame):
             print(f"WARNING: {name} lists {card} but it is marked as missing.")
         if deck["required"] in deck["missing"] | deck["avoid"]:
             print(f"WARNING: {name}: the required card {deck['required']} is also missing/avoided.")
-        decks[str(name)] = deck
+        decks[name] = deck
     if ignored:
         print("WARNING: JOKER/BACK ignored because this frame has no joker row, in: "
               f"{', '.join(sorted(map(str, ignored)))}.")
@@ -479,8 +560,13 @@ def load_current(path, decks, frame):
 
     Returns ({(row, col): (deck, pinned)}, number of jokers or None).
     """
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        sys.exit(f"The current-frame file {path} does not exist.")
+    except (OSError, UnicodeDecodeError) as err:
+        sys.exit(f"Cannot read the current-frame file {path}: {err}")
     check_frame_id(text, path, frame)
     cells = _read_table(text, path, frame)
     m = re.search(r"^\s*jokers\s*:\s*(\d+)", text, re.M)

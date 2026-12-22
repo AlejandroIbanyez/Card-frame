@@ -79,6 +79,8 @@ Japan:
 | `no_joker` | Shorthand for `missing: [JOKER]`. |
 | `color` | One tone or a list of tones, used by the color balance. Decks that share tones are kept apart. |
 
+A list can be written `[A♠, K♥]` or just `A♠, K♥` (and a single card needs no brackets).
+
 Cards are written `A♠`, `10♥`, `K♦`, `7♣`, or with letters (`AS`, `10H`, `KD`, `7C`; `S H D C` are spades, hearts,
 diamonds, clubs). `JOKER` and `BACK` are also valid. A card that is not in any list is neutral (0 points).
 These are the names of the default French frame; other frames define their own (see [Custom frames](#custom-frames)).
