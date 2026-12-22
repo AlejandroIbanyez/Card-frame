@@ -195,6 +195,16 @@ deck's color. These drawings are placeholders for photos of the real cards:
 python card_frame.py decks.yaml --images photos
 ```
 
+Without photos (the default) and with photos for some of the decks:
+
+![The default example: every slot drawn as a card](docs/frame-cards.png)
+
+![The same frame with demo photos for four decks](docs/frame-photos.png)
+
+Live pages: [drawn cards](https://alejandroibanyez.github.io/Card-frame/examples/frame.html) and [with photos](https://alejandroibanyez.github.io/Card-frame/examples/frame-with-photos.html).
+The images in the second one are drawings made by `tools/make_demo_photos.py` (in `examples/demo-photos/`), only there
+to show the effect: four decks have images and the other decks keep their drawn cards.
+
 The script looks for each card at `photos/<deck>/<card>.jpg`, where `<deck>` is the deck's name exactly as in the
 decks file. It accepts `.jpg`, `.jpeg`, `.png`, `.webp` and `.svg`. Suit symbols are spelled out in the file name:
 
@@ -273,7 +283,8 @@ are generated, with fixed seeds, by:
 python tools/build_examples.py
 ```
 
-Run it after changing the algorithm or the example decks and frames, and commit the result.
+Run it after changing the algorithm or the example decks and frames, and commit the result. The demo images
+used by `examples/frame-with-photos.html` come from `python tools/make_demo_photos.py`.
 
 ## License
 
