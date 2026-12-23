@@ -764,8 +764,85 @@ def test_init_warns_about_repeated_names_and_checks_the_folder(tmp_path):
     assert_clean_failure(run_init(tmp_path, name="nope/decks.yaml"), "the decks file: the folder", "does not exist")
 
 
+def hung_table(tmp_path, result, frame=None, k=5, name="hung.md"):
+    path = tmp_path / name
+    cf.save_frame(path, frame or cf.FRENCH, k, result, "vertical")
+    return path
+
+
+def test_read_hung_keeps_names_as_written_and_the_pins(tmp_path):
+    path = hung_table(tmp_path, {(0, 0): "Japan!", (1, 1): "japan", (2, 2): "Norway"})
+    hung, k = cf.read_hung(path, cf.FRENCH)
+    assert k == 5 and hung == {(0, 0): ("Japan", True), (1, 1): ("japan", False), (2, 2): ("Norway", False)}
+
+
+def test_init_from_current_fills_favorites_from_the_hung_cards(tmp_path):
+    # rows are hearts, clubs, diamonds, spades, then the last row (jokers in columns 4-8 with 5 jokers)
+    table = hung_table(tmp_path, {(0, 0): "Japan", (1, 1): "Japan!", (4, 4): "Japan", (3, 12): "japan",
+                                  (2, 2): "Norway", (4, 0): "Norway", (4, 12): "Norway"})
+    run = run_init(tmp_path, "--from-current", str(table))
+    assert run.returncode == 0, run.stderr
+    decks = cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)
+    assert list(decks) == ["Japan", "Norway"]                      # first spelling, alphabetical
+    assert decks["Japan"]["favorites"] == {"A♥", "2♣", "JOKER", "K♠"}
+    assert decks["Norway"]["favorites"] == {"3♦", "BACK"}
+    assert decks["Japan"]["second"] == set()
+    text = (tmp_path / "decks.yaml").read_text(encoding="utf-8")
+    assert "favorites: [A♥, 2♣, K♠, JOKER]" in text               # in frame order: the four suit rows, then the last row
+    assert "Japan:  # 4 cards hung" in text and "were filled from the cards hung in" in text
+    assert "Norway:  # 3 cards hung" in text                       # two backs hung: listed once, counted twice
+    assert "Read 7 cards of 2 decks" in run.stdout and "  Japan" in run.stdout
+
+
+def test_init_from_current_can_fill_second_choices_instead(tmp_path):
+    table = hung_table(tmp_path, {(0, 0): "Japan", (1, 1): "Japan"})
+    assert run_init(tmp_path, "--from-current", str(table), "--as", "second_choices").returncode == 0
+    deck = cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)["Japan"]
+    assert deck["second"] == {"A♥", "2♣"} and deck["favorites"] == set()
+
+
+def test_init_from_current_mixes_with_typed_names(tmp_path):
+    table = hung_table(tmp_path, {(0, 0): "Japan", (2, 2): "Norway", (3, 3): "Zambia"})
+    assert run_init(tmp_path, "--from-current", str(table), "--names", "PERU, JAPAN").returncode == 0
+    decks = cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)
+    assert list(decks) == ["PERU", "JAPAN", "Norway", "Zambia"]    # typed first (their spelling), then the rest
+    assert decks["JAPAN"]["favorites"] == {"A♥"} and decks["PERU"]["favorites"] == set()
+
+
+def test_init_from_current_flags_decks_with_a_single_card(tmp_path):
+    table = hung_table(tmp_path, {(0, 0): "Japan", (0, 1): "Japan", (2, 2): "Viena"})
+    run = run_init(tmp_path, "--from-current", str(table))
+    assert "Decks with a single card (a misspelled name?): Viena" in run.stdout
+
+
+def test_init_from_current_checks_the_frame_and_the_jokers_line(tmp_path):
+    table = hung_table(tmp_path, {(4, 4): "Japan"})
+    spanish = tmp_path / "s.yaml"
+    spanish.write_text(SPANISH, encoding="utf-8")
+    assert_clean_failure(run_init(tmp_path, "--from-current", str(table), "--frame", str(spanish)),
+                         "different frame")
+    text = "\n".join(ln for ln in table.read_text(encoding="utf-8").splitlines() if not ln.startswith("jokers:"))
+    table.write_text(text, encoding="utf-8")
+    assert_clean_failure(run_init(tmp_path, "--from-current", str(table)), "no `jokers:` line")
+    assert_clean_failure(run_init(tmp_path, "--from-current", str(tmp_path / "nope.md")), "does not exist")
+
+
+def test_a_template_from_the_frame_gives_every_deck_one_of_its_cards(tmp_path):
+    """Round trip: hung frame -> template -> the script finds each deck a card from its own list."""
+    table = hung_table(tmp_path, {(0, 0): "Japan", (1, 1): "Japan", (2, 2): "Norway", (3, 3): "Peru"})
+    assert run_init(tmp_path, "--from-current", str(table)).returncode == 0
+    decks = cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)
+    _, slots, result, _, _ = solve(decks)
+    types = slot_types(slots)
+    for pos, name in result.items():
+        assert types[pos] in decks[name]["favorites"]
+
+
 def test_init_options_need_init(tmp_path):
     cmd = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / "d.yaml")]
+    for extra in (["--from-current", "x.md"], ["--as", "favorites"]):
+        run = subprocess.run(cmd + extra, capture_output=True, encoding="utf-8", errors="replace")
+        assert run.returncode == 2 and "only makes sense with --init" in run.stderr
     for extra in (["--names", "Japan"], ["--force"]):
         run = subprocess.run(cmd + extra, capture_output=True, encoding="utf-8", errors="replace")
         assert run.returncode == 2 and "only makes sense with --init" in run.stderr

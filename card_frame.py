@@ -583,10 +583,10 @@ def check_frame_id(text, path, frame):
              "Pass the --frame it was saved with. (Tables without a `frame-id` line are not checked.)")
 
 
-def load_current(path, decks, frame):
-    """Read the frame as it is hung now.
+def read_hung(path, frame):
+    """Read the table of the frame as it is hung now, without checking the names against any decks.
 
-    Returns ({(row, col): (deck, pinned)}, number of jokers or None).
+    Returns ({(row, col): (name as written, pinned)}, number of jokers or None).
     """
     try:
         with open(path, encoding="utf-8") as f:
@@ -602,22 +602,34 @@ def load_current(path, decks, frame):
     if k is not None and k not in frame.joker_counts(0, frame.cols):
         sys.exit(f"{path}: 'jokers' must be a number up to {frame.cols} with the same parity as "
                  f"the number of columns, so the backs are balanced on both sides.")
-
-    by_lower = {name.lower(): name for name in decks}
-    current, unknown = {}, set()
+    hung = {}
     for r, row in enumerate(cells):
         for c, cell in enumerate(row):
-            text_cell = "" if cell is None else str(cell).strip()
-            if text_cell in EMPTY_CELLS:
+            written = "" if cell is None else str(cell).strip()
+            if written in EMPTY_CELLS:
                 continue
-            pinned = text_cell.endswith("!")
+            pinned = written.endswith("!")
             if pinned:
-                text_cell = text_cell[:-1].strip()
-            name = by_lower.get(text_cell.lower())
-            if name is None:
-                unknown.add(text_cell)
-            else:
-                current[(r, c)] = (name, pinned)
+                written = written[:-1].strip()
+            if written:
+                hung[(r, c)] = (written, pinned)
+    return hung, k
+
+
+def load_current(path, decks, frame):
+    """Read the frame as it is hung now, keeping the cells whose name is one of `decks`.
+
+    Returns ({(row, col): (deck, pinned)}, number of jokers or None).
+    """
+    hung, k = read_hung(path, frame)
+    by_lower = {name.lower(): name for name in decks}
+    current, unknown = {}, set()
+    for pos, (written, pinned) in hung.items():
+        name = by_lower.get(written.lower())
+        if name is None:
+            unknown.add(written)
+        else:
+            current[pos] = (name, pinned)
     if unknown:
         print("WARNING: the current frame has names that are not in the decks file "
               f"(treated as empty slots): {', '.join(sorted(unknown))}")
@@ -1109,7 +1121,29 @@ def example_decks(frame):
     return "\n".join(f"{text.ljust(width)}# {note}" if note else text for text, note in rows)
 
 
-def template_text(frame, decks_path, frame_path, entries):
+def cards_hung(frame, hung, k, path):
+    """The cards each deck has in a hung frame, as {key: (name, [cards in frame order], cards hung)}.
+
+    Names are matched ignoring case; the first spelling in frame order is kept. A card that is hung
+    twice (a deck with two backs) is listed once but counted twice.
+    """
+    if frame.special_row and k is None and any(r == frame.rows - 1 for r, _ in hung):
+        sys.exit(f"{path}: the last row has cards but the table has no `jokers:` line, "
+                 "so jokers cannot be told from backs.")
+    slots = frame.build_slots(k or 0)
+    card_at = {(r, c): t for r, c, t in slots}
+    order = {(r, c): i for i, (r, c, _) in enumerate(slots)}
+    decks = {}
+    for pos in sorted(hung, key=order.get):
+        written = hung[pos][0]
+        entry = decks.setdefault(written.lower(), [written, [], 0])
+        entry[2] += 1
+        if card_at[pos] not in entry[1]:
+            entry[1].append(card_at[pos])
+    return {key: tuple(entry) for key, entry in decks.items()}
+
+
+def template_text(frame, decks_path, frame_path, entries, notes=()):
     """The decks file to write. `entries` is a list of (name, favorites, second_choices, note)."""
     vocabulary = ", ".join(frame.vocabulary())
     run = f"python card_frame.py {decks_path}" + (f" --frame {frame_path}" if frame_path else "")
@@ -1117,6 +1151,7 @@ def template_text(frame, decks_path, frame_path, entries):
         "# Decks file for card_frame.py: one entry per deck (a country or a collection).",
         "# Fill in `favorites` and `second_choices` for each deck; every other setting is optional.",
         f"# Run it with:  {run}",
+        *[f"# {note}" for note in notes],
         "#",
         f"# Cards are written rank + suit, for example {frame.ranks[0]}{frame.suits[0]} "
         f"(ranks: {' '.join(frame.ranks)}; suits: {' '.join(frame.suits)}).",
@@ -1141,14 +1176,37 @@ def init_template(a):
     check_output_file("the decks file", a.decks)
     if Path(a.decks).exists() and not a.force:
         sys.exit(f"{a.decks} already exists, so it was not overwritten. Use --force to replace it.")
-    names = clean_names(a.names)
-    entries = [(name, [], [], "") for name in names]
-    if not entries:
-        entries = [(name, [], [], "") for name in ("My first deck", "My second deck")]
+    decks = {name.lower(): (name, []) for name in clean_names(a.names)}  # typed names keep spelling and order
+    typed = list(decks)
+    counts, notes, fill_as = {}, [], a.fill_as or "favorites"
+    if a.from_current:
+        hung, k = read_hung(a.from_current, frame)
+        for key, (name, cards, count) in cards_hung(frame, hung, k, a.from_current).items():
+            decks[key] = (decks[key][0] if key in decks else name, cards)
+            counts[key] = count
+        typed += sorted(key for key in decks if key not in typed)  # the others, alphabetically
+        other = "second_choices" if fill_as == "favorites" else "favorites"
+        notes = [f"`{fill_as}` were filled from the cards hung in {a.from_current}: "
+                 f"move the ones you only hung for looks to `{other}`."]
+    if not decks:
+        decks = {name.lower(): (name, []) for name in ("My first deck", "My second deck")}
+    entries = []
+    for key in typed or list(decks):
+        name, cards = decks[key]
+        note = f"{counts[key]} card{'s' if counts[key] != 1 else ''} hung" if key in counts else ""
+        entries.append((name, cards, [], note) if fill_as == "favorites" else (name, [], cards, note))
     with open(a.decks, "w", encoding="utf-8") as f:
-        f.write(template_text(frame, a.decks, a.frame, entries))
+        f.write(template_text(frame, a.decks, a.frame, entries, notes))
     load_decks(a.decks, frame)  # the file must be one the script itself can read
     run = f"python card_frame.py {a.decks}" + (f" --frame {a.frame}" if a.frame else "")
+    if a.from_current:
+        found = sorted(((decks[key][0], count) for key, count in counts.items()), key=lambda i: i[0].lower())
+        print(f"Read {sum(n for _, n in found)} cards of {len(found)} decks from {a.from_current}:")
+        for name, count in found:
+            print(f"  {name:<24}{count} card{'s' if count != 1 else ''}")
+        single = [name for name, count in found if count == 1]
+        if single and len(found) > 1:
+            print(f"Decks with a single card (a misspelled name?): {', '.join(single)}")
     print(f"Template written to {a.decks} with {len(entries)} deck{'s' if len(entries) != 1 else ''}.")
     print("Fill in favorites and second_choices for each deck (the examples at the top show every option), then run:")
     print(f"  {run}")
@@ -1533,6 +1591,10 @@ def build_parser():
     ap.add_argument("--init", action="store_true",
                     help="write a decks file to fill in at DECKS instead of reading one")
     ap.add_argument("--names", help="with --init: names of the decks, separated by commas")
+    ap.add_argument("--from-current", metavar="FILE",
+                    help="with --init: fill the decks in from the cards hung in this table")
+    ap.add_argument("--as", dest="fill_as", choices=["favorites", "second_choices"],
+                    help="with --init --from-current: the list the hung cards go to (default: favorites)")
     ap.add_argument("--force", action="store_true", help="with --init: replace the file if it exists")
     ap.add_argument("--quiet", action="store_true", help="no progress messages")
     return ap
@@ -1554,9 +1616,10 @@ def main(argv=None):
     a = parser.parse_args(argv)
     if a.init:
         return init_template(a)
-    for option in ("names", "force"):
+    for option, flag in (("names", "--names"), ("force", "--force"),
+                         ("from_current", "--from-current"), ("fill_as", "--as")):
         if getattr(a, option):
-            parser.error(f"--{option} only makes sense with --init")
+            parser.error(f"{flag} only makes sense with --init")
     if a.images and not Path(a.images).is_dir():
         sys.exit(f"--images: {a.images} is not a folder.")
     check_output_file("--html", a.html)
