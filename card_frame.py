@@ -1054,6 +1054,106 @@ def generate_proposals(decks, frame, fill, ks, kw, count, seed, verbose=True):
     return proposals
 
 
+# --------------------------------------------------------------------------- decks file template
+
+def yaml_name(name):
+    """A deck name as a YAML key, quoted when YAML would misread it (No, a: b, x # y)."""
+    return yaml.safe_dump(name, allow_unicode=True, width=10**6, default_flow_style=True).splitlines()[0]
+
+
+def clean_names(text):
+    """Deck names from a comma- or line-separated text, without blanks or repeats (case-insensitive)."""
+    names, seen = [], {}
+    for raw in re.split(r"[,\n]", text or ""):
+        name = " ".join(raw.split())
+        if not name:
+            continue
+        if name.lower() in seen:
+            if seen[name.lower()] != name:
+                print(f"WARNING: '{name}' is the same deck as '{seen[name.lower()]}' and is listed once.")
+            continue
+        seen[name.lower()] = name
+        names.append(name)
+    return names
+
+
+def example_decks(frame):
+    """Two documented example decks, as YAML text, using only cards that exist in this frame."""
+    ranks, suits = frame.ranks, frame.suits
+    a = ranks[0] + suits[0]
+    b = ranks[-1] + suits[-1]
+    c = ranks[len(ranks) // 2] + suits[len(suits) // 2]
+    d = ranks[-1] + suits[0]
+    e = ranks[min(1, len(ranks) - 1)] + suits[-1]
+    group = next(iter(frame.groups), "ANY")
+    rows = [
+        ("Japan:", ""),
+        (f"  favorites: [{b}, {c}]", "cards you love: the deck gets one of these when it can"),
+        (f"  second_choices: [{group}]", "acceptable alternatives (a group stands for all its cards)"),
+        (f"  required: {a}", "this card MUST be the one used for the deck"),
+        (f"  missing: [{d}]", "cards the deck does not have, or that cannot be used"),
+        (f"  avoid: [{e}]", "cards you would rather not see: used only as a last resort"),
+    ]
+    if frame.special_row:
+        rows.append(("  no_joker: true", "shorthand for `missing: [JOKER]`"))
+    rows += [
+        ("  color: [red, gold]", "dominant tone(s): similar decks are kept apart in the frame"),
+        ("", ""),
+        ("Norway:", ""),
+        (f"  favorites: [{group}]", "a whole group..."),
+        (f"  avoid: [{b}]", "...except this card: `avoid` wins over `favorites`"),
+    ]
+    if group != "ANY":
+        rows.append(("  second_choices: [ANY]", "anything else is acceptable"))
+    width = max(len(text) for text, _ in rows) + 2
+    return "\n".join(f"{text.ljust(width)}# {note}" if note else text for text, note in rows)
+
+
+def template_text(frame, decks_path, frame_path, entries):
+    """The decks file to write. `entries` is a list of (name, favorites, second_choices, note)."""
+    vocabulary = ", ".join(frame.vocabulary())
+    run = f"python card_frame.py {decks_path}" + (f" --frame {frame_path}" if frame_path else "")
+    lines = [
+        "# Decks file for card_frame.py: one entry per deck (a country or a collection).",
+        "# Fill in `favorites` and `second_choices` for each deck; every other setting is optional.",
+        f"# Run it with:  {run}",
+        "#",
+        f"# Cards are written rank + suit, for example {frame.ranks[0]}{frame.suits[0]} "
+        f"(ranks: {' '.join(frame.ranks)}; suits: {' '.join(frame.suits)}).",
+        f"# Also valid: {vocabulary}.",
+        "#",
+        "# Two examples with every option (copy what you need and remove the leading \"# \"):",
+        "#",
+    ]
+    lines += [f"# {line}" if line else "#" for line in example_decks(frame).splitlines()]
+    lines.append("")
+    for name, favorites, second, note in entries:
+        lines.append(f"{yaml_name(name)}:" + (f"  # {note}" if note else ""))
+        lines.append(f"  favorites: [{', '.join(favorites)}]")
+        lines.append(f"  second_choices: [{', '.join(second)}]")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def init_template(a):
+    """Write a decks file to fill in, instead of reading one."""
+    frame = load_frame(a.frame) if a.frame else FRENCH
+    check_output_file("the decks file", a.decks)
+    if Path(a.decks).exists() and not a.force:
+        sys.exit(f"{a.decks} already exists, so it was not overwritten. Use --force to replace it.")
+    names = clean_names(a.names)
+    entries = [(name, [], [], "") for name in names]
+    if not entries:
+        entries = [(name, [], [], "") for name in ("My first deck", "My second deck")]
+    with open(a.decks, "w", encoding="utf-8") as f:
+        f.write(template_text(frame, a.decks, a.frame, entries))
+    load_decks(a.decks, frame)  # the file must be one the script itself can read
+    run = f"python card_frame.py {a.decks}" + (f" --frame {a.frame}" if a.frame else "")
+    print(f"Template written to {a.decks} with {len(entries)} deck{'s' if len(entries) != 1 else ''}.")
+    print("Fill in favorites and second_choices for each deck (the examples at the top show every option), then run:")
+    print(f"  {run}")
+
+
 # --------------------------------------------------------------------------- output
 
 CATEGORY_COLORS = {
@@ -1394,7 +1494,8 @@ def check_output_file(option, path):
 def build_parser():
     ap = argparse.ArgumentParser(
         description="Choose which card of each country's deck goes in each slot of a display frame.")
-    ap.add_argument("decks", help="YAML file with the decks and your preferences")
+    ap.add_argument("decks", help="YAML file with the decks and your preferences "
+                                  "(with --init: the file to create)")
     ap.add_argument("--frame", help="YAML file describing the frame (default: a French deck in 13x5)")
     ap.add_argument("--html", default="frame.html", help="output HTML file (default: frame.html)")
     ap.add_argument("--title", default="Card frame", help="heading of the HTML page (default: Card frame)")
@@ -1429,6 +1530,10 @@ def build_parser():
                     help="fewest jokers to try (default: a quarter of the columns)")
     ap.add_argument("--max-jokers", type=count, default=None,
                     help="most jokers to try (default: three quarters of the columns)")
+    ap.add_argument("--init", action="store_true",
+                    help="write a decks file to fill in at DECKS instead of reading one")
+    ap.add_argument("--names", help="with --init: names of the decks, separated by commas")
+    ap.add_argument("--force", action="store_true", help="with --init: replace the file if it exists")
     ap.add_argument("--quiet", action="store_true", help="no progress messages")
     return ap
 
@@ -1445,7 +1550,13 @@ def use_utf8_output():
 
 def main(argv=None):
     use_utf8_output()
-    a = build_parser().parse_args(argv)
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    if a.init:
+        return init_template(a)
+    for option in ("names", "force"):
+        if getattr(a, option):
+            parser.error(f"--{option} only makes sense with --init")
     if a.images and not Path(a.images).is_dir():
         sys.exit(f"--images: {a.images} is not a folder.")
     check_output_file("--html", a.html)

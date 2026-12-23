@@ -697,6 +697,90 @@ def test_the_html_output_can_be_discarded(tmp_path):
     assert saved.exists() and not os.path.exists(tmp_path / "o.html")
 
 
+# --------------------------------------------------------------------------- --init template
+
+def run_init(tmp_path, *args, name="decks.yaml"):
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / name), "--init", *args]
+    return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+
+
+def all_frames(tmp_path):
+    return {"french": cf.FRENCH, "spanish": spanish_frame(tmp_path), "plain": plain_frame(tmp_path),
+            "tarot": cf.load_frame(ROOT / "examples" / "frames" / "tarot-minor.yaml")}
+
+
+def test_the_examples_in_the_template_are_valid_in_every_frame(tmp_path, capsys):
+    for label, frame in all_frames(tmp_path).items():
+        path = tmp_path / f"{label}.yaml"
+        path.write_text(cf.example_decks(frame), encoding="utf-8")
+        decks = cf.load_decks(path, frame)
+        assert set(decks) == {"Japan", "Norway"}, label
+        assert decks["Japan"]["required"] and decks["Japan"]["tags"] == ["red", "gold"], label
+        assert capsys.readouterr().out == "", label          # no warnings: what you copy just works
+
+
+def test_the_template_uses_the_vocabulary_of_the_frame(tmp_path):
+    frames = all_frames(tmp_path)
+    spanish = cf.template_text(frames["spanish"], "d.yaml", "f.yaml", [])
+    assert "1oros" in spanish and "JOKER" in spanish and "--frame f.yaml" in spanish
+    plain = cf.template_text(frames["plain"], "d.yaml", None, [])
+    assert "JOKER" not in plain and "BACK" not in plain and "no_joker" not in plain
+    assert "COURT" in cf.template_text(frames["tarot"], "d.yaml", None, [])
+
+
+def test_init_writes_a_blank_template_with_every_name(tmp_path):
+    names = "Japan, Norway,  No , Côte d'Ivoire, A: B, Spain # 1, Korea\nPeru"
+    run = run_init(tmp_path, "--names", names)
+    assert run.returncode == 0, run.stderr
+    text = (tmp_path / "decks.yaml").read_text(encoding="utf-8")
+    assert "'No':" in text                                     # YAML would read a bare No as false
+    decks = cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)
+    assert list(decks) == ["Japan", "Norway", "No", "Côte d'Ivoire", "A: B", "Spain # 1", "Korea", "Peru"]
+    assert all(not d["favorites"] and not d["second"] and d["required"] is None for d in decks.values())
+    assert "Template written" in run.stdout and "python card_frame.py" in run.stdout
+    assert text.count("favorites: []") == 8 and text.count("second_choices: []") == 8
+    assert "required: []" not in text and "color: []" not in text   # only the two main fields per deck
+
+
+def test_init_without_names_gives_two_placeholder_decks(tmp_path):
+    assert run_init(tmp_path).returncode == 0
+    assert list(cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)) == ["My first deck", "My second deck"]
+
+
+def test_init_never_overwrites_without_force(tmp_path):
+    target = tmp_path / "decks.yaml"
+    target.write_text("Mine:\n  favorites: [A♠]\n", encoding="utf-8")
+    run = run_init(tmp_path, "--names", "Japan")
+    assert_clean_failure(run, "already exists", "--force")
+    assert target.read_text(encoding="utf-8") == "Mine:\n  favorites: [A♠]\n"        # untouched
+    assert run_init(tmp_path, "--names", "Japan", "--force").returncode == 0
+    assert list(cf.load_decks(target, cf.FRENCH)) == ["Japan"]
+
+
+def test_init_warns_about_repeated_names_and_checks_the_folder(tmp_path):
+    run = run_init(tmp_path, "--names", "Japan, japan, Norway, Norway")
+    assert run.returncode == 0 and "'japan' is the same deck as 'Japan'" in run.stdout
+    assert list(cf.load_decks(tmp_path / "decks.yaml", cf.FRENCH)) == ["Japan", "Norway"]
+    assert_clean_failure(run_init(tmp_path, name="nope/decks.yaml"), "the decks file: the folder", "does not exist")
+
+
+def test_init_options_need_init(tmp_path):
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(tmp_path / "d.yaml")]
+    for extra in (["--names", "Japan"], ["--force"]):
+        run = subprocess.run(cmd + extra, capture_output=True, encoding="utf-8", errors="replace")
+        assert run.returncode == 2 and "only makes sense with --init" in run.stderr
+
+
+def test_a_generated_template_works_with_the_script_once_filled_in(tmp_path):
+    assert run_init(tmp_path, "--names", "Japan, Norway").returncode == 0
+    path = tmp_path / "decks.yaml"
+    text = path.read_text(encoding="utf-8").replace("favorites: []", "favorites: [A♠, FACES]", 1)
+    path.write_text(text, encoding="utf-8")
+    cmd = [sys.executable, str(ROOT / "card_frame.py"), str(path), "--quiet", "--iterations", "1000",
+           "--html", str(tmp_path / "o.html")]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+
+
 def test_missing_frame_and_current_files_are_reported(tmp_path):
     decks = "Japan:\n  favorites: [A♠]\n"
     assert_clean_failure(run_cli(tmp_path, decks, "--frame", str(tmp_path / "nope.yaml")),
