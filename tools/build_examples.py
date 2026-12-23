@@ -9,6 +9,7 @@ The runs use fixed seeds, so the output only changes when something real changed
 import argparse
 import contextlib
 import io
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -30,6 +31,24 @@ RUNS = [
     ("tarot_decks.yaml", "tarot-minor", "frame-tarot-minor.html",
      "Tarot minor arcana in a 14x4 frame", ["--fill"]),
 ]
+
+# (file, frame file or None, extra arguments): decks files written by --init
+TEMPLATES = [
+    ("decks_template.yaml", None, ["--names", "Japan, Norway, Portugal"]),
+    ("decks_from_current.yaml", None, ["--from-current", "current_frame.md"]),
+    ("decks_template_spanish.yaml", "spanish-40", ["--names", "Spain, Mexico"]),
+]
+
+
+def run_in(folder, args):
+    """Run the script with `folder` as the working directory, so the paths it writes are relative."""
+    here = os.getcwd()
+    os.chdir(folder)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            card_frame.main(args)
+    finally:
+        os.chdir(here)
 
 
 def main():
@@ -59,6 +78,15 @@ def main():
             with contextlib.redirect_stdout(io.StringIO()):
                 card_frame.main(cmd)
             print(f"wrote {table if '--save' in args else html_path}")
+
+    # The templates come after the table, because one of them is made from it.
+    for name, frame, args in TEMPLATES:
+        cmd = [name, "--init", "--force", *args]
+        if frame:
+            frame_file = ROOT / "examples" / "frames" / f"{frame}.yaml"
+            cmd += ["--frame", os.path.relpath(frame_file, a.output_dir).replace(os.sep, "/")]
+        run_in(a.output_dir, cmd)
+        print(f"wrote {a.output_dir / name}")
 
 
 if __name__ == "__main__":

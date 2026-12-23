@@ -55,6 +55,38 @@ python card_frame.py examples/decks.yaml --save frame.md       # save the layout
 python card_frame.py examples/decks.yaml --current frame.md    # later: change as little as possible
 ```
 
+## Starting a decks file
+
+You do not have to write the decks file from scratch. `--init` writes one to fill in, and the file named in the
+command is the one that gets **created** (it is never overwritten unless you add `--force`):
+
+```
+python card_frame.py decks.yaml --init --names "Japan, Norway, Portugal"
+```
+
+Each deck gets just `favorites` and `second_choices`; the rest is optional. At the top of the file there is a short
+explanation and two commented example decks that show **every** option (`required`, `missing`, `avoid`, `no_joker`,
+`color`, and a group with an exception such as "any face card except the king of spades"), ready to copy and
+paste. The cards in the examples come from the frame you use, so with `--frame` they say `7oros` or `Queencups`,
+and a frame without a joker row never mentions jokers. Without `--names` you get two placeholder decks to rename.
+A value you leave empty simply means "not set", so you can copy a block, fill in what you need and leave the rest blank.
+
+If you already have cards hung, start from them. `--from-current` reads the table saved with `--save` (the same one
+`--current` reads) and fills `favorites` with the cards each deck has hung:
+
+```
+python card_frame.py decks.yaml --init --from-current frame.md
+```
+
+Names are matched ignoring case, cards come out in frame order, and decks are sorted alphabetically. If some of the
+cards were hung only for looks, move them to `second_choices` afterwards, or use `--as second_choices` to start with
+everything there and promote the ones you love. `--names` can be combined with it to add decks you have not hung
+yet. The script prints how many cards each deck has and points out decks with a single card, which is usually a
+misspelled name in the table.
+
+Examples: [`decks_template.yaml`](examples/decks_template.yaml), [`decks_template_spanish.yaml`](examples/decks_template_spanish.yaml)
+(a Spanish frame) and [`decks_from_current.yaml`](examples/decks_from_current.yaml) (made from `examples/current_frame.md`).
+
 ## The decks file
 
 One YAML entry per deck. Every key is optional.
@@ -247,6 +279,11 @@ publish them with GitHub Pages). `--style plain` ignores photos.
 | `--title TEXT` | Card frame | Heading of the HTML page. |
 | `--style` | cards | `cards` draws each slot as a card; `plain` uses labeled boxes. |
 | `--images DIR` | | Folder with photos of your cards (see [Photos of your cards](#photos-of-your-cards)). |
+| `--init` | off | Write a decks file template at DECKS instead of reading one (see [Starting a decks file](#starting-a-decks-file)). |
+| `--names TEXT` | | With `--init`: names of the decks, separated by commas. |
+| `--from-current FILE` | | With `--init`: fill the decks from the cards hung in this table. |
+| `--as` | favorites | With `--init --from-current`: `favorites` or `second_choices`. |
+| `--force` | off | With `--init`: replace the file if it already exists. |
 | `--quiet` | off | No progress messages. |
 
 ## How it works

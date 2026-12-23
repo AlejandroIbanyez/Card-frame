@@ -998,7 +998,10 @@ def test_the_examples_build_script_writes_every_page(tmp_path):
     assert run.returncode == 0, run.stderr
     names = {p.name for p in tmp_path.iterdir()}
     assert names == {"frame.html", "frame-with-photos.html", "frame-french-no-jokers.html",
-                     "frame-spanish-40.html", "frame-tarot-minor.html", "current_frame.md"}
+                     "frame-spanish-40.html", "frame-tarot-minor.html", "current_frame.md",
+                     "decks_template.yaml", "decks_from_current.yaml", "decks_template_spanish.yaml"}
+    from_frame = cf.load_decks(tmp_path / "decks_from_current.yaml", cf.FRENCH)
+    assert len(from_frame) == 15 and all(d["favorites"] for d in from_frame.values())
     assert '<img class="photo"' in (tmp_path / "frame-with-photos.html").read_text(encoding="utf-8")
     page = (tmp_path / "frame-spanish-40.html").read_text(encoding="utf-8")
     assert page.count("<h2>Proposal") == 3 and "<h1>Spanish 40-card deck" in page
