@@ -317,7 +317,9 @@ def load_frame(path):
         sys.exit(f"{path}: `aliases:` must have `suits:` and/or `ranks:`, each mapping a spelling to a label.")
     if set(aliases) - {"suits", "ranks"}:
         sys.exit(f"{path}: `aliases:` only accepts `suits:` and `ranks:`.")
-    special_row = data.get("special_row", True)
+    special_row = data.get("special_row")
+    if special_row is None:
+        special_row = True
     if not isinstance(special_row, bool):
         sys.exit(f"{path}: `special_row:` must be true or false.")
     try:
@@ -363,9 +365,13 @@ def load_decks(path, frame):
         lists = {key: as_list(d.get(key), path, f"deck '{name}', `{key}:`")
                  for key in ("favorites", "second_choices", "missing", "avoid")}
         required = d.get("required")
-        if isinstance(required, (list, dict)):
+        if required in (None, "", [], {}):  # a blank value means "not set"
+            required = None
+        elif isinstance(required, (list, dict)):
             sys.exit(f"{path}: deck '{name}', `required:` takes a single card, not {kind_of(required)}.")
-        no_joker = d.get("no_joker", False)
+        no_joker = d.get("no_joker")
+        if no_joker is None:
+            no_joker = False
         if not isinstance(no_joker, bool):
             sys.exit(f"{path}: deck '{name}', `no_joker:` must be true or false.")
         if required and not frame.special_row and str(required).strip().upper() in (JOKER, BACK):

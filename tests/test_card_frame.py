@@ -723,6 +723,34 @@ def test_an_unreadable_card_says_where_and_what_is_expected(tmp_path, decks, fra
         assert "JOKER" not in run.stderr            # a frame without a joker row does not offer it
 
 
+@pytest.mark.parametrize("text", [
+    "Japan:\n  favorites:\n  second_choices:\n  required:\n  missing:\n  avoid:\n  no_joker:\n  color:\n",
+    "Japan:\n  favorites: []\n  second_choices: []\n  required: []\n  missing: []\n  avoid: []\n  color: []\n",
+    "Japan:\n  favorites: \"\"\n  required: \"\"\n  color: \"\"\n  no_joker: false\n",
+    "Japan:\n",
+])
+def test_a_blank_value_means_not_set(tmp_path, text):
+    """So a template can list every option and leave the ones you do not need empty."""
+    f = tmp_path / "d.yaml"
+    f.write_text(text, encoding="utf-8")
+    deck = cf.load_decks(f, FRAME)["Japan"]
+    assert deck["favorites"] == deck["second"] == deck["missing"] == deck["avoid"] == set()
+    assert deck["required"] is None and deck["tags"] == []
+
+
+def test_a_blank_special_row_means_the_default(tmp_path):
+    path = tmp_path / "f.yaml"
+    path.write_text("ranks: [A, K]\nsuits: [x, y]\nspecial_row:\n", encoding="utf-8")
+    assert cf.load_frame(path).special_row is True
+
+
+def test_filled_values_are_still_checked(tmp_path):
+    for text in ("Japan:\n  required: [A♠]\n", "Japan:\n  no_joker: maybe\n"):
+        (tmp_path / "d.yaml").write_text(text, encoding="utf-8")
+        with pytest.raises(SystemExit):
+            cf.load_decks(tmp_path / "d.yaml", FRAME)
+
+
 def test_a_single_card_or_a_comma_separated_line_is_a_list(tmp_path):
     f = tmp_path / "d.yaml"
     f.write_text("A:\n  favorites: A♠\nB:\n  favorites: A♠, K♥\nC:\n  favorites: [A♠, K♥]\n", encoding="utf-8")
