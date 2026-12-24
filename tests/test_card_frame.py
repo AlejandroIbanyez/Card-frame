@@ -1101,6 +1101,27 @@ def test_plain_style_keeps_the_labeled_boxes(tmp_path):
     assert page.count('<div class="c"') == 65 and '<div class="t' not in page
 
 
+def load_tool(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_examples_script_copes_with_a_folder_on_another_drive(tmp_path, monkeypatch):
+    """Windows cannot express one drive relative to another (repository on D:, temp folder on C:)."""
+    build = load_tool("build_examples")
+    frame_file = ROOT / "examples" / "frames" / "spanish-40.yaml"
+    assert build.frame_argument(frame_file, ROOT / "examples") == "frames/spanish-40.yaml"
+
+    def other_drive(path, start):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", other_drive)
+    assert build.frame_argument(frame_file, tmp_path) == frame_file.as_posix()
+
+
 def test_demo_photos_are_well_formed_and_named_as_images_expects(tmp_path):
     import xml.etree.ElementTree as ET
     cmd = [sys.executable, str(ROOT / "tools" / "make_demo_photos.py"), "--output-dir", str(tmp_path)]

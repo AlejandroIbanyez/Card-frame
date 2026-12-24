@@ -40,6 +40,18 @@ TEMPLATES = [
 ]
 
 
+def frame_argument(frame_file, folder):
+    """The --frame path for a run from `folder`: relative if possible.
+
+    On Windows there is no relative path between two drives (the repository on D:, a temporary
+    folder on C:), so the full path is used then.
+    """
+    try:
+        return os.path.relpath(frame_file, folder).replace(os.sep, "/")
+    except ValueError:
+        return Path(frame_file).as_posix()
+
+
 def run_in(folder, args):
     """Run the script with `folder` as the working directory, so the paths it writes are relative."""
     here = os.getcwd()
@@ -84,7 +96,7 @@ def main():
         cmd = [name, "--init", "--force", *args]
         if frame:
             frame_file = ROOT / "examples" / "frames" / f"{frame}.yaml"
-            cmd += ["--frame", os.path.relpath(frame_file, a.output_dir).replace(os.sep, "/")]
+            cmd += ["--frame", frame_argument(frame_file, a.output_dir)]
         run_in(a.output_dir, cmd)
         print(f"wrote {a.output_dir / name}")
 
